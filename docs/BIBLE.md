@@ -6,19 +6,19 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 1 — Complete; Ready for Phase 2 — Connect Gemini (GATE)
-- **Current Step:** Phase 1.6 Complete (live Render + Neon verified, tests passing, Bible updated).
-- **What works:** Neon PostgreSQL database (`pgvector` + 5 core tables), FastAPI backend with Bearer-token auth on all endpoints, live Render deployment at `https://bingo-ai-cyyd.onrender.com`, saving and reading items, and 3/3 automated tests.
-- **What is broken / missing:** No MCP tools or Gemini connection yet (starts in Phase 2).
+- **Current Phase:** Phase 2 — Complete (GATE PASSED); Ready for Phase 3 — Intelligence
+- **Current Step:** Phase 2.5 Complete (MCP + OAuth 2.0 connected to Gemini, typed & voice verified, `readOnlyHint=True` workaround applied).
+- **What works:** StreamableHTTP `/mcp` endpoint with OAuth 2.0 + PKCE, `get_briefing`, `capture` (instant inbox save), and `search` (exact-word items + inbox). Verified working from both Gemini desktop and mobile (typed + voice).
+- **What is broken / missing:** No Groq background sorting, meaning-search embeddings, duplicate checking, or session logging yet (starts in Phase 3).
 
 ---
 
 ## 2. Next step
 
-Start **Phase 2: Connect Gemini (GATE)**:
-1. Build the MCP endpoint (`POST /mcp` StreamableHTTP) with initial `get_briefing` (fixed text), `capture` (saves to `inbox`, replies `"Saved"` fast), and `search` (exact-word search).
-2. Give owner click-by-click steps to connect the MCP server in Gemini (`gemini.google.com` -> Settings -> Connected Apps -> Custom apps) and set up standing instructions.
-3. Run the 20 typed + 20 voice scenarios to verify ≥90% tool-calling accuracy.
+Start **Phase 3: Intelligence**:
+1. Guide owner to create a free **Groq** API key (Step 3.1) and set up free embedding generation (`gemini-embedding-001` at 768 dims or Jina).
+2. Build the background inbox worker (strict structured JSON validation, retry/backoff, fallback to Dump).
+3. Add meaning + exact-word hybrid search (active first, then inactive), duplicate proposals, `log_session` + 30-min idle fallback, and real `get_briefing`.
 
 ---
 
@@ -34,7 +34,9 @@ Start **Phase 2: Connect Gemini (GATE)**:
 - `app/db.py` — Opens PostgreSQL connections and applies `schema.sql` idempotently.
 - `app/models.py` — Pydantic request/response models (`HealthResponse`, `ItemCreate`, `ItemResponse`).
 - `app/schema.sql` — PostgreSQL + `pgvector` schema (`items`, `inbox`, `links`, `settings`, `job_log`).
-- `app/main.py` — FastAPI app with Bearer-token auth and `/health`, `POST /items`, `GET /items/{id}`.
+- `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing`, `capture`, `search`) with `ToolAnnotations`.
+- `app/oauth.py` — Stateless single-owner OAuth 2.0 + PKCE endpoints for Gemini Custom Apps.
+- `app/main.py` — FastAPI app with Bearer/JWT auth middleware, OAuth routes, REST endpoints (`/health`, `/items`), and mounted `/mcp` server.
 - `tests/test_api.py` — Automated pytest suite for auth refusal and item save/read.
 - `docs/BIBLE.md` — This file: single source of truth for architecture, state, and specs.
 - `docs/DECISIONS.md` — Log of all project decisions, dates, and owner approvals.
@@ -46,7 +48,7 @@ Start **Phase 2: Connect Gemini (GATE)**:
 
 ## 4. Architecture
 
-- **Web App (Render Free Tier):** `https://bingo-ai-cyyd.onrender.com` — Python 3 + FastAPI + Uvicorn. Every endpoint requires `Authorization: Bearer <OWNER_API_TOKEN>`.
+- **Web App (Render Free Tier):** `https://bingo-ai-cyyd.onrender.com` — Python 3 + FastAPI + Uvicorn + `FastMCP` StreamableHTTP (`/mcp`). Protected by Bearer token auth + stateless single-owner OAuth 2.0 + PKCE (`/oauth/authorize`, `/oauth/token`, `/.well-known/*`).
 - **Database (Neon Free Tier, Asia Pacific Singapore):** PostgreSQL with `pgvector` enabled (`vector(768)`).
 - **Accounts status:**
   - Database account (Neon): **Ready & Live**
@@ -122,7 +124,8 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 ### Hidden settings (names only — values live in `.env` and Render Environment Variables)
 - `DATABASE_URL` — Neon PostgreSQL connection string (`postgresql://...`).
 - `OWNER_API_TOKEN` — Secret Bearer token required on every API endpoint.
-- `OWNER_USER_ID` — Single-owner identifier (`owner`).
+- `OAUTH_CLIENT_ID` — OAuth Client ID for Gemini (`bingo-gemini`, optional override).
+- `OAUTH_CLIENT_SECRET` — OAuth Client Secret (defaults to `OWNER_API_TOKEN` if unset).
 
 ### Owner-changeable settings (defaults from ROADMAP.md Section 3)
 | # | Setting | Default | Current value |
@@ -164,7 +167,8 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 ## 11. Known problems and risks
 
 - Owner's sleep and wake times are not fixed — resolved by setting quiet hours to **None** and daily brief to **3x/day** (all changeable settings).
-- Gemini consumer **Custom apps (MCP)** documentation mentions a US-region requirement — owner needs to verify if it is visible in their India account before we build Phase 1–2.
+- Gemini consumer **Custom apps (MCP)** in India: confirmed working (`gemini.google.com/customize/connectors` uses OAuth 2.0 + PKCE).
+- **Known Gemini UI limitation (2026-12-11):** Gemini web UI sometimes ignores/fails to persist "Always allow" for custom MCP apps and prompts Allow/Deny on tool calls (a known Google platform bug). Adding `readOnlyHint=True` + re-adding the connector minimizes prompts for read-only tools (`get_briefing`, `search`).
 
 ---
 

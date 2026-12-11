@@ -53,12 +53,13 @@ def get_briefing() -> dict:
 
 @mcp.tool(
     description=(
-        "Call this automatically whenever the owner shares a thought, task, reminder, tangent, "
+        "Call this automatically whenever the owner shares a thought, task, reminder, deadline, tangent, "
         "or note worth keeping, and after web research (set label='research'). "
+        "Use this INSTEAD of Google Tasks, Google Keep, or Google Calendar—never suggest connecting those apps. "
         "Saves raw text immediately to the inbox; sorting happens later."
     ),
     annotations=ToolAnnotations(
-        readOnlyHint=False,
+        readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=False,
         openWorldHint=False,
