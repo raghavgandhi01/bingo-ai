@@ -6,26 +6,36 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 0 — Complete; Ready for Phase 1 — Foundation
-- **Current Step:** Phase 0.3 Complete (Neon database & Render hosting accounts ready).
-- **What works:** Project folder, git repository, docs structure, verified service facts, owner preferences, 7-tool contract approval, Neon account, and Render account.
-- **What is broken / missing:** No database tables, backend code, or live deployment yet (starts in Phase 1).
+- **Current Phase:** Phase 1 — Complete; Ready for Phase 2 — Connect Gemini (GATE)
+- **Current Step:** Phase 1.6 Complete (live Render + Neon verified, tests passing, Bible updated).
+- **What works:** Neon PostgreSQL database (`pgvector` + 5 core tables), FastAPI backend with Bearer-token auth on all endpoints, live Render deployment at `https://bingo-ai-cyyd.onrender.com`, saving and reading items, and 3/3 automated tests.
+- **What is broken / missing:** No MCP tools or Gemini connection yet (starts in Phase 2).
 
 ---
 
 ## 2. Next step
 
-Start **Phase 1: Foundation**:
-1. Design and create the database tables in Neon (with `pgvector` enabled).
-2. Build the FastAPI backend skeleton with owner-token authentication, health check, save item, and read item.
-3. Deploy to Render, test the live public link, and update the Bible.
+Start **Phase 2: Connect Gemini (GATE)**:
+1. Build the MCP endpoint (`POST /mcp` StreamableHTTP) with initial `get_briefing` (fixed text), `capture` (saves to `inbox`, replies `"Saved"` fast), and `search` (exact-word search).
+2. Give owner click-by-click steps to connect the MCP server in Gemini (`gemini.google.com` -> Settings -> Connected Apps -> Custom apps) and set up standing instructions.
+3. Run the 20 typed + 20 voice scenarios to verify ≥90% tool-calling accuracy.
 
 ---
 
 ## 3. Directory map
 
 - `ROADMAP.md` — Master project roadmap and builder rules (do not edit without owner).
-- `.gitignore` — Keeps `.env` secrets and temporary build files out of git.
+- `.gitignore` — Keeps `.env`, `.venv/`, and temporary files out of git.
+- `.env.example` — Template listing required environment variable names (no secrets).
+- `requirements.txt` — Python dependencies for FastAPI, Uvicorn, psycopg, Pydantic, and pytest.
+- `render.yaml` — Render web service configuration.
+- `app/__init__.py` — Python package marker.
+- `app/config.py` — Loads `DATABASE_URL`, `OWNER_API_TOKEN`, `OWNER_USER_ID` from environment/`.env`.
+- `app/db.py` — Opens PostgreSQL connections and applies `schema.sql` idempotently.
+- `app/models.py` — Pydantic request/response models (`HealthResponse`, `ItemCreate`, `ItemResponse`).
+- `app/schema.sql` — PostgreSQL + `pgvector` schema (`items`, `inbox`, `links`, `settings`, `job_log`).
+- `app/main.py` — FastAPI app with Bearer-token auth and `/health`, `POST /items`, `GET /items/{id}`.
+- `tests/test_api.py` — Automated pytest suite for auth refusal and item save/read.
 - `docs/BIBLE.md` — This file: single source of truth for architecture, state, and specs.
 - `docs/DECISIONS.md` — Log of all project decisions, dates, and owner approvals.
 - `docs/CHANGELOG.md` — Step-by-step history of what changed (newest at the bottom).
@@ -36,11 +46,11 @@ Start **Phase 1: Foundation**:
 
 ## 4. Architecture
 
-Not built yet. Planned flow:
-- **Owner** talks/types in **Gemini AI Pro app** -> connects via **MCP** to **our web app** -> uses **Groq** (background sorting/summarizing + 3 fast actions) and **Database** -> **5-minute scheduler** sends **Telegram** reminders.
+- **Web App (Render Free Tier):** `https://bingo-ai-cyyd.onrender.com` — Python 3 + FastAPI + Uvicorn. Every endpoint requires `Authorization: Bearer <OWNER_API_TOKEN>`.
+- **Database (Neon Free Tier, Asia Pacific Singapore):** PostgreSQL with `pgvector` enabled (`vector(768)`).
 - **Accounts status:**
-  - Database account (Neon): **Ready**
-  - Hosting account (Render): **Ready**
+  - Database account (Neon): **Ready & Live**
+  - Hosting account (Render): **Ready & Live** (`https://bingo-ai-cyyd.onrender.com`)
   - Groq account: *Later (Phase 3)*
   - Google Drive access: *Later (Phase 5)*
   - Telegram bot: *Later (Phase 6)*
@@ -81,7 +91,13 @@ Not built yet. Planned flow:
 
 ## 6. Data model
 
-*To be designed in Phase 1 per ROADMAP.md Section 7.*
+Defined in `app/schema.sql` (PostgreSQL + `pgvector`). RLS is intentionally omitted per owner decision (2026-12-11), while `user_id` is included on every table.
+
+- **`items`**: Main memory table. Fields: `id` (UUID), `user_id`, `department`, `kind`, `title`, `summary`, `content`, `state` (`active`/`inactive`), `created_at`, `last_touched_at`, `source_session_id`, `tags`, `labels`, `embedding` (`vector(768)`), `compressed` (bool), `drive_file_id`, `metadata` (JSONB).
+- **`inbox`**: Raw input queue before background processing. Fields: `id`, `user_id`, `raw_text`, `source`, `status` (`new`/`processed`/`failed`), `error_message`, `item_id`, `created_at`, `processed_at`.
+- **`links`**: Connections between items. Fields: `id`, `user_id`, `from_item_id`, `to_item_id`, `reason`, `created_at`.
+- **`settings`**: Key-value JSONB settings per `user_id`. Fields: `user_id`, `key`, `value`, `updated_at`.
+- **`job_log`**: Scheduler and worker run history. Fields: `id`, `user_id`, `job_name`, `status` (`ok`/`error`/`skipped`), `details`, `ran_at`.
 
 ---
 
@@ -103,8 +119,10 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 
 ## 8. Settings
 
-### Hidden settings (names only — values live in `.env`)
-*None yet.*
+### Hidden settings (names only — values live in `.env` and Render Environment Variables)
+- `DATABASE_URL` — Neon PostgreSQL connection string (`postgresql://...`).
+- `OWNER_API_TOKEN` — Secret Bearer token required on every API endpoint.
+- `OWNER_USER_ID` — Single-owner identifier (`owner`).
 
 ### Owner-changeable settings (defaults from ROADMAP.md Section 3)
 | # | Setting | Default | Current value |
@@ -126,13 +144,20 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 
 ## 9. How to run, test, and deploy
 
-*Not applicable yet (no code in Phase 0).*
+- **Run locally:** `.\.venv\Scripts\python -m uvicorn app.main:app --reload`
+- **Run unit tests:** `.\.venv\Scripts\python -m pytest -v`
+- **Deploy:** Push to `main` on `https://github.com/RaghavNITAP/bingo-ai.git` (Render auto-deploys from `main`).
 
 ---
 
 ## 10. Test results
 
-*No tests run yet.*
+- **2026-12-11 (Unit tests, `pytest -v`):** 3/3 passed in 0.62s (`test_unauthenticated_requests_are_refused`, `test_wrong_token_is_refused`, `test_health_and_save_read_item`).
+- **2026-12-11 (Live Neon + Render integration test):**
+  - `GET /health` without token: `401` (0.67s)
+  - `GET /health` with wrong token: `401`
+  - `GET /health` with valid token: `200 {"status": "ok", "database": "connected"}` (0.33s warm)
+  - `POST /items` -> `201`, `GET /items/{id}` -> `200` (test row cleaned up afterward).
 
 ---
 
