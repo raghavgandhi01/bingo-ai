@@ -8,3 +8,8 @@ Every design or scope decision is recorded here with date, what was decided, why
 - **What:** Keep a simple secret/token lock on the public web app link, keep API keys in `.env`/host secrets, and keep the 1-line Telegram owner ID check in Phase 6. Trim/skip database Row-Level Security (RLS) in Phase 1.1 and any heavy Phase 8.3 security audit (still verify public link is locked and no secrets are in code). Keep `user_id` on every record for future flexibility.
 - **Why:** Bingo AI is a personal single-owner tool and nothing is off-limits to outside companies (Locked Decision 12). Full multi-tenant RLS adds unnecessary complexity for v1.
 - **Approved by:** Owner
+
+## 2026-12-11 — Location, Quiet Hours, and Daily Brief Frequency (Step 0.2)
+- **What:** Country: India; Time zone: IST (`+05:30`); Quiet hours: **None** (reminders allowed anytime); Daily brief: **3 times a day** (exact times configurable in settings).
+- **Why:** Owner's sleep and wake times are not fixed.
+- **Approved by:** Owner
