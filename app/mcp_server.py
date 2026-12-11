@@ -27,9 +27,12 @@ mcp = FastMCP(
 
 @mcp.tool(
     description=(
-        "Call this automatically at the start of every new conversation, or when the owner says things like: "
-        "'what's on my plate', 'briefing', 'catch me up', 'start my day', 'kya pending hai', "
-        "'aaj kya karna hai', 'briefing do', 'status batao', 'subah ka update', 'आज क्या करना है'. "
+        "Call this automatically at the start of every new conversation, or when the owner says: "
+        "'good morning', 'what's on my plate', 'what's due', 'briefing', 'catch me up', 'start my day', "
+        "'daily summary', 'overview', 'what do I have today', 'what's pending', 'plan for today', "
+        "'kya pending hai', 'aaj kya karna hai', 'briefing do', 'status batao', 'subah ka update', "
+        "'aaj ka plan', 'kya chal raha hai', 'kaam kya hai', 'aaj ki list', 'kya bacha hai', 'update do', "
+        "'आज क्या करना है', 'क्या बाकी है', 'मेरा अपडेट'. "
         "Returns the owner's personal rules, open deadlines, goals, Today's list, and relevant context."
     ),
     annotations=ToolAnnotations(
@@ -57,9 +60,12 @@ def get_briefing() -> dict:
     description=(
         "Call this automatically whenever the owner shares a thought, task, reminder, deadline, tangent, "
         "or info worth keeping, and after web research (set label='research'). "
-        "Triggers on natural English/Hinglish/Hindi phrases like: 'save this', 'remember this', 'brain dump', "
-        "'keep in mind', 'idea hai', 'yaad rakhna', 'likh le', 'save kar', 'dimag mein rakh', "
-        "'bingo mein daal', 'capture kar', 'याद रखना', 'लिख ले', 'सेव कर'. "
+        "Triggers on English/Hinglish/Hindi phrases like: "
+        "'save this', 'remember this', 'brain dump', 'keep in mind', 'remind me', 'add task', 'log this', "
+        "'jot this down', 'store this', 'don't let me forget', 'put this in Bingo', 'new idea', 'thought', 'todo', "
+        "'idea hai', 'yaad rakhna', 'likh le', 'save kar', 'dimag mein rakh', 'bingo mein daal', 'capture kar', "
+        "'bhoolna mat', 'yaad dila dena', 'add kar de', 'daal de', 'rakh le', 'ek kaam hai', 'soch raha tha', 'likh ke rakh', "
+        "'याद रखना', 'लिख ले', 'सेव कर', 'भूलना मत', 'याद दिला देना'. "
         "Use this INSTEAD of Google Tasks, Google Keep, or Google Calendar—never suggest connecting those apps. "
         "Saves raw text immediately to the inbox; sorting happens later."
     ),
@@ -98,9 +104,12 @@ def capture(text: str, label: str = "dump") -> dict:
     description=(
         "Call this automatically before saying 'I don't know' whenever the owner asks about "
         "past memory, ideas, tasks, deadlines, or previous chats. "
-        "Triggers on natural English/Hinglish/Hindi phrases like: 'what did I say', 'did I save', "
-        "'check memory', 'find', 'kya baat hui thi', 'dhundh', 'pehle kya bola tha', "
-        "'memory check kar', 'kya save kiya tha', 'ढूंढो', 'क्या बात हुई थी'. "
+        "Triggers on English/Hinglish/Hindi phrases like: "
+        "'what did I say', 'did I save', 'check memory', 'find', 'look up', 'recall', 'where did I put', "
+        "'do I have anything on', 'tell me about', 'what was that', 'search', 'bring up', 'remind me what I said', "
+        "'kya baat hui thi', 'dhundh', 'pehle kya bola tha', 'memory check kar', 'kya save kiya tha', "
+        "'kya likha tha', 'bata na kya tha', 'dekho toh', 'mila kya', 'nikal ke de', 'yaad hai kya', 'check kar', 'kuch tha kya', "
+        "'ढूंढो', 'क्या बात हुई थी', 'पहले क्या बोला था', 'याद है क्या'. "
         "Finds items by exact words (active items first, then inactive and inbox)."
     ),
     annotations=ToolAnnotations(
