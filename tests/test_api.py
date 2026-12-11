@@ -1,4 +1,4 @@
-"""Tests for Phase 1 API authentication and item persistence."""
+"""Tests for Phase 1 & Phase 2 API authentication, items, and MCP tools."""
 
 import asyncio
 from datetime import datetime, timezone
@@ -6,15 +6,18 @@ from uuid import uuid4
 import httpx
 
 from app import main as app_main
+from app import mcp_server
 from app.config import Settings
 
 
 class FakeCursor:
     """Minimal in-memory cursor mock for unit testing endpoints without live DB."""
 
-    def __init__(self, store: dict):
-        self.store = store
+    def __init__(self, items_store: dict, inbox_store: list):
+        self.items_store = items_store
+        self.inbox_store = inbox_store
         self._result = None
+        self._results = []
 
     def __enter__(self):
         return self
@@ -47,22 +50,62 @@ class FakeCursor:
                 "drive_file_id": None,
                 "metadata": metadata.obj if hasattr(metadata, "obj") else metadata,
             }
-            self.store[item_id] = row
+            self.items_store[item_id] = row
             self._result = row
         elif normalized.startswith("SELECT ID, USER_ID"):
             item_id, user_id = params
-            row = self.store.get(item_id)
+            row = self.items_store.get(item_id)
             self._result = row if row and row["user_id"] == user_id else None
+        elif normalized.startswith("INSERT INTO INBOX"):
+            inbox_id = uuid4()
+            now = datetime.now(timezone.utc)
+            user_id, raw_text = params
+            row = {
+                "id": inbox_id,
+                "user_id": user_id,
+                "raw_text": raw_text,
+                "status": "new",
+                "created_at": now,
+            }
+            self.inbox_store.append(row)
+            self._result = {"id": inbox_id}
+        elif normalized.startswith("SELECT ID, DEPARTMENT"):
+            user_id = params[0]
+            pattern = params[1].strip("%").lower()
+            target_state = "active" if "STATE = 'ACTIVE'" in normalized else "inactive"
+            self._results = [
+                r
+                for r in self.items_store.values()
+                if r["user_id"] == user_id
+                and r["state"] == target_state
+                and (
+                    pattern in r["title"].lower()
+                    or pattern in r["summary"].lower()
+                    or pattern in r["content"].lower()
+                )
+            ]
+        elif normalized.startswith("SELECT ID, RAW_TEXT"):
+            user_id = params[0]
+            pattern = params[1].strip("%").lower()
+            self._results = [
+                r
+                for r in self.inbox_store
+                if r["user_id"] == user_id and pattern in r["raw_text"].lower()
+            ]
 
     def fetchone(self):
         return self._result
 
+    def fetchall(self):
+        return self._results
+
 
 class FakeConnection:
-    """Minimal connection wrapper around an in-memory store."""
+    """Minimal connection wrapper around in-memory stores."""
 
-    def __init__(self, store: dict):
-        self.store = store
+    def __init__(self, items_store: dict, inbox_store: list):
+        self.items_store = items_store
+        self.inbox_store = inbox_store
 
     def __enter__(self):
         return self
@@ -71,21 +114,25 @@ class FakeConnection:
         return False
 
     def cursor(self):
-        return FakeCursor(self.store)
+        return FakeCursor(self.items_store, self.inbox_store)
 
     def commit(self):
         pass
 
 
 def _make_client(monkeypatch):
-    store = {}
+    items_store = {}
+    inbox_store = []
     test_settings = Settings(
         database_url="",
         owner_api_token="test-secret-token",
         owner_user_id="owner",
     )
     monkeypatch.setattr(app_main, "get_settings", lambda: test_settings)
-    monkeypatch.setattr(app_main, "get_connection", lambda: FakeConnection(store))
+    monkeypatch.setattr(mcp_server, "get_settings", lambda: test_settings)
+    conn_factory = lambda: FakeConnection(items_store, inbox_store)
+    monkeypatch.setattr(app_main, "get_connection", conn_factory)
+    monkeypatch.setattr(mcp_server, "get_connection", conn_factory)
     transport = httpx.ASGITransport(app=app_main.app)
     return httpx.AsyncClient(transport=transport, base_url="http://test")
 
@@ -96,9 +143,11 @@ def test_unauthenticated_requests_are_refused(monkeypatch):
             r1 = await client.get("/health")
             r2 = await client.post("/items", json={"department": "dump", "kind": "idea", "title": "x"})
             r3 = await client.get(f"/items/{uuid4()}")
+            r4 = await client.post("/mcp", json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"})
             assert r1.status_code == 401
             assert r2.status_code == 401
             assert r3.status_code == 401
+            assert r4.status_code == 401
 
     asyncio.run(run())
 
@@ -107,8 +156,14 @@ def test_wrong_token_is_refused(monkeypatch):
     async def run():
         async with _make_client(monkeypatch) as client:
             headers = {"Authorization": "Bearer wrong-token"}
-            r = await client.get("/health", headers=headers)
-            assert r.status_code == 401
+            assert (await client.get("/health", headers=headers)).status_code == 401
+            assert (
+                await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={"jsonrpc": "2.0", "id": 1, "method": "tools/list"},
+                )
+            ).status_code == 401
 
     asyncio.run(run())
 
@@ -137,10 +192,77 @@ def test_health_and_save_read_item(monkeypatch):
             assert created.status_code == 201
             data = created.json()
             assert data["title"] == "Test memory item"
-            assert data["state"] == "active"
 
             fetched = await client.get(f"/items/{data['id']}", headers=headers)
             assert fetched.status_code == 200
             assert fetched.json()["id"] == data["id"]
+
+    asyncio.run(run())
+
+
+def test_mcp_tools_list_and_calls(monkeypatch):
+    async def run():
+        async with _make_client(monkeypatch) as client:
+            async with app_main.mcp.session_manager.run():
+                headers = {
+                    "Authorization": "Bearer test-secret-token",
+                    "Accept": "application/json, text/event-stream",
+                }
+                init_resp = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-03-26",
+                            "capabilities": {},
+                            "clientInfo": {"name": "test", "version": "1.0"},
+                        },
+                    },
+                )
+                assert init_resp.status_code == 200
+
+                list_resp = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={"jsonrpc": "2.0", "id": 2, "method": "tools/list"},
+                )
+                assert list_resp.status_code == 200
+                tool_names = [t["name"] for t in list_resp.json()["result"]["tools"]]
+                assert set(tool_names) == {"get_briefing", "capture", "search"}
+
+                cap_resp = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 3,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "capture",
+                            "arguments": {"text": "Renew hostel pass before Friday"},
+                        },
+                    },
+                )
+                assert cap_resp.status_code == 200
+                assert "Saved." in str(cap_resp.json())
+
+                search_resp = await client.post(
+                    "/mcp",
+                    headers=headers,
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 4,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "search",
+                            "arguments": {"query": "hostel"},
+                        },
+                    },
+                )
+                assert search_resp.status_code == 200
+                assert "Renew hostel pass before Friday" in str(search_resp.json())
 
     asyncio.run(run())

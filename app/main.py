@@ -1,23 +1,35 @@
-"""FastAPI backend skeleton for Bingo AI (Phase 1)."""
+"""FastAPI backend for Bingo AI (Phase 1 + Phase 2 MCP server)."""
 
 import secrets
 from contextlib import asynccontextmanager
 from uuid import UUID
-from fastapi import Depends, FastAPI, HTTPException, Security, status
+from fastapi import Depends, FastAPI, HTTPException, Request, Security, status
+from fastapi.responses import JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.types.json import Jsonb
 
 from app.config import get_settings
 from app.db import get_connection, init_db
+from app.mcp_server import mcp
 from app.models import HealthResponse, ItemCreate, ItemResponse
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
+def _is_valid_bearer(auth_header: str | None, expected_token: str) -> bool:
+    """Check an Authorization: Bearer <token> header in constant time."""
+    if not auth_header or not expected_token:
+        return False
+    parts = auth_header.split(" ", 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return False
+    return secrets.compare_digest(parts[1].strip(), expected_token)
+
+
 def require_owner(
     credentials: HTTPAuthorizationCredentials | None = Security(bearer_scheme),
 ) -> str:
-    """Verify the owner Bearer token on every endpoint."""
+    """Verify the owner Bearer token on REST endpoints."""
     settings = get_settings()
     if not settings.owner_api_token:
         raise HTTPException(
@@ -39,13 +51,34 @@ def require_owner(
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Initialize database schema on startup when DATABASE_URL is set."""
+    """Initialize database schema and MCP session manager on startup."""
     if get_settings().database_url:
         init_db()
-    yield
+    async with mcp.session_manager.run():
+        yield
 
 
-app = FastAPI(title="Bingo AI", version="0.1.0", lifespan=lifespan)
+app = FastAPI(title="Bingo AI", version="0.2.0", lifespan=lifespan)
+
+
+@app.middleware("http")
+async def enforce_mcp_auth(request: Request, call_next):
+    """Protect /mcp with the same owner Bearer token as REST endpoints."""
+    if request.url.path.startswith("/mcp"):
+        settings = get_settings()
+        if not settings.owner_api_token:
+            return JSONResponse(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                content={"detail": "Server authentication token is not configured."},
+            )
+        if not _is_valid_bearer(
+            request.headers.get("authorization"), settings.owner_api_token
+        ):
+            return JSONResponse(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                content={"detail": "Missing or invalid Authorization header."},
+            )
+    return await call_next(request)
 
 
 @app.get("/health", response_model=HealthResponse)
@@ -119,3 +152,7 @@ def read_item(
             detail="Item not found.",
         )
     return ItemResponse(**row)
+
+
+# Mount MCP StreamableHTTP app at root (exposes /mcp without trailing-slash redirect)
+app.mount("/", mcp.streamable_http_app())
