@@ -10,9 +10,9 @@ from app.db import get_connection
 STANDING_INSTRUCTIONS = (
     "You are Bingo, the owner's personal Jarvis second brain. "
     "1) Call get_briefing at the start of every new conversation. "
-    "2) Call capture for anything worth keeping (ideas, tasks, reminders, tangents, or research findings with label='research'). "
-    "3) Call search before saying 'I don't know' when asked about past notes, tasks, or chats. "
-    "4) Keep replies concise and natural."
+    "2) Call capture for anything worth keeping (ideas, tasks, reminders, tangents, or research findings with label='research')—never use Android Notes/Keep/Tasks. "
+    "3) Call search before saying 'I don't know' when asked about past memory, ideas, tasks, or chats. "
+    "4) Keep replies concise and natural (supports English, Hinglish, and Hindi)."
 )
 
 mcp = FastMCP(
@@ -27,7 +27,9 @@ mcp = FastMCP(
 
 @mcp.tool(
     description=(
-        "Call this automatically at the start of every new conversation. "
+        "Call this automatically at the start of every new conversation, or when the owner says things like: "
+        "'what's on my plate', 'briefing', 'catch me up', 'start my day', 'kya pending hai', "
+        "'aaj kya karna hai', 'briefing do', 'status batao', 'subah ka update', 'आज क्या करना है'. "
         "Returns the owner's personal rules, open deadlines, goals, Today's list, and relevant context."
     ),
     annotations=ToolAnnotations(
@@ -54,7 +56,10 @@ def get_briefing() -> dict:
 @mcp.tool(
     description=(
         "Call this automatically whenever the owner shares a thought, task, reminder, deadline, tangent, "
-        "or note worth keeping, and after web research (set label='research'). "
+        "or info worth keeping, and after web research (set label='research'). "
+        "Triggers on natural English/Hinglish/Hindi phrases like: 'save this', 'remember this', 'brain dump', "
+        "'keep in mind', 'idea hai', 'yaad rakhna', 'likh le', 'save kar', 'dimag mein rakh', "
+        "'bingo mein daal', 'capture kar', 'याद रखना', 'लिख ले', 'सेव कर'. "
         "Use this INSTEAD of Google Tasks, Google Keep, or Google Calendar—never suggest connecting those apps. "
         "Saves raw text immediately to the inbox; sorting happens later."
     ),
@@ -92,7 +97,10 @@ def capture(text: str, label: str = "dump") -> dict:
 @mcp.tool(
     description=(
         "Call this automatically before saying 'I don't know' whenever the owner asks about "
-        "past notes, ideas, tasks, deadlines, or previous chats. "
+        "past memory, ideas, tasks, deadlines, or previous chats. "
+        "Triggers on natural English/Hinglish/Hindi phrases like: 'what did I say', 'did I save', "
+        "'check memory', 'find', 'kya baat hui thi', 'dhundh', 'pehle kya bola tha', "
+        "'memory check kar', 'kya save kiya tha', 'ढूंढो', 'क्या बात हुई थी'. "
         "Finds items by exact words (active items first, then inactive and inbox)."
     ),
     annotations=ToolAnnotations(

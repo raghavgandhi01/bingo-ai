@@ -18,3 +18,8 @@ Every design or scope decision is recorded here with date, what was decided, why
 - **What:** Approved the 7-tool contract (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`, `forget`).
 - **Why:** Keeps the tool list small and unmistakable for Gemini while covering capture, recall, planning, session logging, and forgetting. (`manage_plan` may split out `plan_assist` in Phase 4.4 if voice testing shows it's too crowded.)
 - **Approved by:** Owner
+
+## 2026-12-11 — Multilingual (English/Hinglish/Hindi) Tool Synonyms & Avoiding OS-Hijacked Words
+- **What:** Avoid Android OS-hijacked words like `"note"` in MCP tool descriptions, and include concise, natural English, Hinglish, and Hindi trigger synonyms on all MCP tools (`get_briefing`, `capture`, `search`, and all upcoming Phase 3–5 tools).
+- **Why:** In Gemini Live (voice mode) on Android, words like `"note"` route to Android's built-in Keep/Notes apps, and Live mode relies more heavily on tool descriptions than Gem instructions.
+- **Approved by:** Owner
