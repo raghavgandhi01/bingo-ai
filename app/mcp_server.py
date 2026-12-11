@@ -2,6 +2,7 @@
 
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
 
 from app.config import get_settings
 from app.db import get_connection
@@ -28,7 +29,13 @@ mcp = FastMCP(
     description=(
         "Call this automatically at the start of every new conversation. "
         "Returns the owner's personal rules, open deadlines, goals, Today's list, and relevant context."
-    )
+    ),
+    annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    ),
 )
 def get_briefing() -> dict:
     """Return a short start-of-chat briefing (fixed placeholder in Phase 2)."""
@@ -49,7 +56,13 @@ def get_briefing() -> dict:
         "Call this automatically whenever the owner shares a thought, task, reminder, tangent, "
         "or note worth keeping, and after web research (set label='research'). "
         "Saves raw text immediately to the inbox; sorting happens later."
-    )
+    ),
+    annotations=ToolAnnotations(
+        readOnlyHint=False,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=False,
+    ),
 )
 def capture(text: str, label: str = "dump") -> dict:
     """Save raw input to the inbox table immediately and return its id."""
@@ -80,7 +93,13 @@ def capture(text: str, label: str = "dump") -> dict:
         "Call this automatically before saying 'I don't know' whenever the owner asks about "
         "past notes, ideas, tasks, deadlines, or previous chats. "
         "Finds items by exact words (active items first, then inactive and inbox)."
-    )
+    ),
+    annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    ),
 )
 def search(query: str, include_inactive: bool = False) -> dict:
     """Simple exact-word search across items (active first) and inbox."""
