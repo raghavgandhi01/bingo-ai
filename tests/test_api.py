@@ -6,7 +6,7 @@ from uuid import uuid4
 import httpx
 
 from app import main as app_main
-from app import mcp_server
+from app import mcp_server, oauth
 from app.config import Settings
 
 
@@ -130,6 +130,7 @@ def _make_client(monkeypatch):
     )
     monkeypatch.setattr(app_main, "get_settings", lambda: test_settings)
     monkeypatch.setattr(mcp_server, "get_settings", lambda: test_settings)
+    monkeypatch.setattr(oauth, "get_settings", lambda: test_settings)
     conn_factory = lambda: FakeConnection(items_store, inbox_store)
     monkeypatch.setattr(app_main, "get_connection", conn_factory)
     monkeypatch.setattr(mcp_server, "get_connection", conn_factory)
@@ -264,5 +265,63 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                 )
                 assert search_resp.status_code == 200
                 assert "Renew hostel pass before Friday" in str(search_resp.json())
+
+                r_prm = await client.get("/.well-known/oauth-protected-resource")
+                assert r_prm.status_code == 200
+                assert r_prm.json()["resource"].endswith("/mcp")
+
+                r_as = await client.get("/.well-known/oauth-authorization-server")
+                assert r_as.status_code == 200
+                assert r_as.json()["token_endpoint"].endswith("/oauth/token")
+
+                import base64
+                import hashlib
+                from urllib.parse import parse_qs, urlparse
+
+                verifier = "test-pkce-verifier-123456"
+                challenge = (
+                    base64.urlsafe_b64encode(hashlib.sha256(verifier.encode("ascii")).digest())
+                    .rstrip(b"=")
+                    .decode("ascii")
+                )
+                r_auth = await client.post(
+                    "/oauth/authorize",
+                    data={
+                        "client_id": "bingo-gemini",
+                        "redirect_uri": "https://gemini.google.com/oauth/callback",
+                        "state": "xyz",
+                        "code_challenge": challenge,
+                        "code_challenge_method": "S256",
+                        "owner_token": "test-secret-token",
+                    },
+                    follow_redirects=False,
+                )
+                assert r_auth.status_code == 302
+                loc = urlparse(r_auth.headers["location"])
+                code = parse_qs(loc.query)["code"][0]
+
+                r_tok = await client.post(
+                    "/oauth/token",
+                    data={
+                        "grant_type": "authorization_code",
+                        "code": code,
+                        "redirect_uri": "https://gemini.google.com/oauth/callback",
+                        "client_id": "bingo-gemini",
+                        "client_secret": "test-secret-token",
+                        "code_verifier": verifier,
+                    },
+                )
+                assert r_tok.status_code == 200
+                access_token = r_tok.json()["access_token"]
+
+                r_mcp = await client.post(
+                    "/mcp",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json={"jsonrpc": "2.0", "id": 5, "method": "tools/list"},
+                )
+                assert r_mcp.status_code == 200
 
     asyncio.run(run())

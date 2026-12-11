@@ -12,18 +12,22 @@ from app.config import get_settings
 from app.db import get_connection, init_db
 from app.mcp_server import mcp
 from app.models import HealthResponse, ItemCreate, ItemResponse
+from app.oauth import router as oauth_router, verify_oauth_jwt
 
 bearer_scheme = HTTPBearer(auto_error=False)
 
 
 def _is_valid_bearer(auth_header: str | None, expected_token: str) -> bool:
-    """Check an Authorization: Bearer <token> header in constant time."""
+    """Check an Authorization: Bearer <token> header (raw owner token or OAuth JWT)."""
     if not auth_header or not expected_token:
         return False
     parts = auth_header.split(" ", 1)
     if len(parts) != 2 or parts[0].lower() != "bearer":
         return False
-    return secrets.compare_digest(parts[1].strip(), expected_token)
+    token = parts[1].strip()
+    if secrets.compare_digest(token, expected_token):
+        return True
+    return verify_oauth_jwt(token, expected_type="access") is not None
 
 
 def require_owner(
@@ -41,7 +45,7 @@ def require_owner(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Missing or invalid Authorization header.",
         )
-    if not secrets.compare_digest(credentials.credentials, settings.owner_api_token):
+    if not _is_valid_bearer(f"Bearer {credentials.credentials}", settings.owner_api_token):
         raise HTTPException(
             status_code=status.HTTP_401_UNAUTHORIZED,
             detail="Invalid token.",
@@ -74,11 +78,18 @@ async def enforce_mcp_auth(request: Request, call_next):
         if not _is_valid_bearer(
             request.headers.get("authorization"), settings.owner_api_token
         ):
+            proto = request.headers.get("x-forwarded-proto", request.url.scheme)
+            host = request.headers.get("x-forwarded-host", request.headers.get("host", "localhost"))
+            meta_url = f"{proto}://{host}/.well-known/oauth-protected-resource"
             return JSONResponse(
                 status_code=status.HTTP_401_UNAUTHORIZED,
+                headers={"WWW-Authenticate": f'Bearer resource_metadata="{meta_url}"'},
                 content={"detail": "Missing or invalid Authorization header."},
             )
     return await call_next(request)
+
+
+app.include_router(oauth_router)
 
 
 @app.get("/health", response_model=HealthResponse)

@@ -10,6 +10,8 @@ class Settings(BaseSettings):
     database_url: str = ""
     owner_api_token: str = ""
     owner_user_id: str = "owner"
+    oauth_client_id: str = "bingo-gemini"
+    oauth_client_secret: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",
