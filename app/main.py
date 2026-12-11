@@ -165,5 +165,14 @@ def read_item(
     return ItemResponse(**row)
 
 
+@app.post("/cron/idle-sessions")
+def run_idle_sessions(_: str = Depends(require_owner)) -> dict:
+    """Close sessions idle for >30 minutes with fallback summaries."""
+    from app.worker import close_idle_sessions
+
+    closed = close_idle_sessions(idle_minutes=30)
+    return {"status": "ok", "closed_sessions": closed}
+
+
 # Mount MCP StreamableHTTP app at root (exposes /mcp without trailing-slash redirect)
 app.mount("/", mcp.streamable_http_app())

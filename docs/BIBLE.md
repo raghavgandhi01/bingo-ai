@@ -6,19 +6,19 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 2 — Complete (GATE PASSED); Ready for Phase 3 — Intelligence
-- **Current Step:** Phase 2.5 Complete (MCP + OAuth 2.0 connected to Gemini, typed & voice verified, `readOnlyHint=True` workaround applied).
-- **What works:** StreamableHTTP `/mcp` endpoint with OAuth 2.0 + PKCE, `get_briefing`, `capture` (instant inbox save), and `search` (exact-word items + inbox). Verified working from both Gemini desktop and mobile (typed + voice).
-- **What is broken / missing:** No Groq background sorting, meaning-search embeddings, duplicate checking, or session logging yet (starts in Phase 3).
+- **Current Phase:** Phase 3 — Complete; Ready for Phase 4 — Planning and progress
+- **Current Step:** Phase 3.7 Complete (Groq `openai/gpt-oss-120b` + Gemini Embedding 2 768-dim connected, background inbox worker, hybrid meaning+keyword search, duplicate proposals, `get_item`, `log_session` + threads, real `get_briefing`).
+- **What works:** 5 MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `log_session`), instant `capture` with background Groq sorting, 768-dim `gemini-embedding-2` meaning search (active first, then inactive), duplicate merge proposals, and 30-min idle session fallback.
+- **What is broken / missing:** Full Deadlines/Goals/Today/Tasks management (`manage_plan`) comes in Phase 4; Google Drive backup/compression in Phases 5 & 7; Telegram reminders in Phase 6.
 
 ---
 
 ## 2. Next step
 
-Start **Phase 3: Intelligence**:
-1. Guide owner to create a free **Groq** API key (Step 3.1) and set up free embedding generation (`gemini-embedding-001` at 768 dims or Jina).
-2. Build the background inbox worker (strict structured JSON validation, retry/backoff, fallback to Dump).
-3. Add meaning + exact-word hybrid search (active first, then inactive), duplicate proposals, `log_session` + 30-min idle fallback, and real `get_briefing`.
+Start **Phase 4: Planning and progress**:
+1. Build Deadlines, Goals, Today, and Tasks (including the "Everyday" bucket, sub-steps, size, first step, snooze count, firmness).
+2. Implement `manage_plan` (with all actions + English/Hinglish/Hindi synonyms) and test ~20 voice requests (split off `plan_assist` if needed).
+3. Add plan version history (keep old core on plan change), Dump/Research overlap + "bring back on" date, base layer CRUD, and ask owner about open decision 12.
 
 ---
 
@@ -34,9 +34,12 @@ Start **Phase 3: Intelligence**:
 - `app/db.py` — Opens PostgreSQL connections and applies `schema.sql` idempotently.
 - `app/models.py` — Pydantic request/response models (`HealthResponse`, `ItemCreate`, `ItemResponse`).
 - `app/schema.sql` — PostgreSQL + `pgvector` schema (`items`, `inbox`, `links`, `settings`, `job_log`).
-- `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing`, `capture`, `search`) with `ToolAnnotations`.
+- `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing`, `capture`, `search`, `get_item`, `log_session`) with `ToolAnnotations` and English/Hinglish/Hindi triggers.
+- `app/ai_clients.py` — Groq (`openai/gpt-oss-120b`) strict JSON classifier/summarizer + Gemini Embedding 2 (`gemini-embedding-2`, 768-dim) client.
+- `app/worker.py` — Background inbox processor, `pgvector` duplicate proposal detector, and 30-minute idle session closer.
+- `app/search_service.py` — Hybrid meaning + exact-word search (active items first, then inactive, inbox, and threads).
 - `app/oauth.py` — Stateless single-owner OAuth 2.0 + PKCE endpoints for Gemini Custom Apps.
-- `app/main.py` — FastAPI app with Bearer/JWT auth middleware, OAuth routes, REST endpoints (`/health`, `/items`), and mounted `/mcp` server.
+- `app/main.py` — FastAPI app with Bearer/JWT auth middleware, OAuth routes, REST endpoints (`/health`, `/items`, `/cron/idle-sessions`), and mounted `/mcp` server.
 - `tests/test_api.py` — Automated pytest suite for auth refusal and item save/read.
 - `docs/BIBLE.md` — This file: single source of truth for architecture, state, and specs.
 - `docs/DECISIONS.md` — Log of all project decisions, dates, and owner approvals.
@@ -53,7 +56,8 @@ Start **Phase 3: Intelligence**:
 - **Accounts status:**
   - Database account (Neon): **Ready & Live**
   - Hosting account (Render): **Ready & Live** (`https://bingo-ai-cyyd.onrender.com`)
-  - Groq account: *Later (Phase 3)*
+  - Groq account (`openai/gpt-oss-120b`): **Ready & Live**
+  - Google AI Studio (`gemini-embedding-2`, 768 dims): **Ready & Live**
   - Google Drive access: *Later (Phase 5)*
   - Telegram bot: *Later (Phase 6)*
 
@@ -100,6 +104,10 @@ Defined in `app/schema.sql` (PostgreSQL + `pgvector`). RLS is intentionally omit
 - **`links`**: Connections between items. Fields: `id`, `user_id`, `from_item_id`, `to_item_id`, `reason`, `created_at`.
 - **`settings`**: Key-value JSONB settings per `user_id`. Fields: `user_id`, `key`, `value`, `updated_at`.
 - **`job_log`**: Scheduler and worker run history. Fields: `id`, `user_id`, `job_name`, `status` (`ok`/`error`/`skipped`), `details`, `ran_at`.
+- **`threads`**: Subject-grouped conversation threads. Fields: `id`, `user_id`, `subject`, `running_summary`, `last_session_at`, `created_at`.
+- **`sessions`**: Conversation recaps (manual via `log_session` or auto-closed after 30m idle). Fields: `id`, `user_id`, `thread_id`, `title`, `summary`, `key_points`, `decisions`, `open_items`, `status`, `last_activity_at`, `created_at`.
+- **`base_layer`**: Shared owner rules, facts, and people. Fields: `id`, `user_id`, `category` (`rule`/`fact`/`person`), `key`, `value`, `created_at`, `updated_at`.
+- **`duplicate_proposals`**: Proposed merges (>= 0.85 similarity); never auto-merged. Fields: `id`, `user_id`, `item_a_id`, `item_b_id`, `similarity`, `reason`, `status`, `created_at`.
 
 ---
 
@@ -126,6 +134,9 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 - `OWNER_API_TOKEN` — Secret Bearer token required on every API endpoint.
 - `OAUTH_CLIENT_ID` — OAuth Client ID for Gemini (`bingo-gemini`, optional override).
 - `OAUTH_CLIENT_SECRET` — OAuth Client Secret (defaults to `OWNER_API_TOKEN` if unset).
+- `GROQ_API_KEY` — Groq API key for background classification and summarization.
+- `GROQ_MODEL` — Groq model ID (`openai/gpt-oss-120b`).
+- `GEMINI_EMBEDDING_API_KEY` — Google AI Studio key used only for `gemini-embedding-2` (768 dims).
 
 ### Owner-changeable settings (defaults from ROADMAP.md Section 3)
 | # | Setting | Default | Current value |
@@ -155,7 +166,8 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 
 ## 10. Test results
 
-- **2026-12-11 (Unit tests, `pytest -v`):** 3/3 passed in 0.62s (`test_unauthenticated_requests_are_refused`, `test_wrong_token_is_refused`, `test_health_and_save_read_item`).
+- **2026-12-11 (Phase 3 unit tests, `pytest -v`):** 5/5 passed in 1.18s (auth refusal, REST item save/read, MCP 5-tool list + OAuth PKCE flow, invalid Groq fallback to `dump`).
+- **2026-12-11 (Phase 3 live Neon + Groq 120B + Gemini Embedding 2 test):** Inbox item processed in 14.68s in background (`openai/gpt-oss-120b` -> `planning`); meaning search for `"database assignment"` returned `"Submit DBMS project report"` (score `0.671`).
 - **2026-12-11 (Live Neon + Render integration test):**
   - `GET /health` without token: `401` (0.67s)
   - `GET /health` with wrong token: `401`

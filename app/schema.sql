@@ -72,3 +72,56 @@ CREATE TABLE IF NOT EXISTS job_log (
 );
 
 CREATE INDEX IF NOT EXISTS idx_job_log_ran_at ON job_log (ran_at DESC);
+
+-- Phase 3 tables: threads, sessions, base_layer, duplicate_proposals
+
+CREATE TABLE IF NOT EXISTS threads (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    subject TEXT NOT NULL,
+    running_summary TEXT NOT NULL DEFAULT '',
+    last_session_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_threads_user_subject ON threads (user_id, subject);
+
+CREATE TABLE IF NOT EXISTS sessions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    thread_id UUID NULL REFERENCES threads(id) ON DELETE SET NULL,
+    title TEXT NOT NULL DEFAULT '',
+    summary TEXT NOT NULL DEFAULT '',
+    key_points JSONB NOT NULL DEFAULT '[]'::jsonb,
+    decisions JSONB NOT NULL DEFAULT '[]'::jsonb,
+    open_items JSONB NOT NULL DEFAULT '[]'::jsonb,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'closed')),
+    last_activity_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sessions_user_status ON sessions (user_id, status, last_activity_at DESC);
+
+CREATE TABLE IF NOT EXISTS base_layer (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    category TEXT NOT NULL CHECK (category IN ('rule', 'fact', 'person')),
+    key TEXT NOT NULL,
+    value TEXT NOT NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+    UNIQUE (user_id, category, key)
+);
+
+CREATE TABLE IF NOT EXISTS duplicate_proposals (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    item_a_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    item_b_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    similarity REAL NOT NULL,
+    reason TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'approved', 'dismissed')),
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_dup_proposals_user_status ON duplicate_proposals (user_id, status);

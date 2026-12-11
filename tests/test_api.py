@@ -6,7 +6,7 @@ from uuid import uuid4
 import httpx
 
 from app import main as app_main
-from app import mcp_server, oauth
+from app import mcp_server, oauth, search_service, worker
 from app.config import Settings
 
 
@@ -26,6 +26,8 @@ class FakeCursor:
         return False
 
     def execute(self, query: str, params=None):
+        self._result = None
+        self._results = []
         normalized = " ".join(query.split()).upper()
         if normalized.startswith("SELECT 1"):
             self._result = {"ok": 1}
@@ -73,17 +75,28 @@ class FakeCursor:
             user_id = params[0]
             pattern = params[1].strip("%").lower()
             target_state = "active" if "STATE = 'ACTIVE'" in normalized else "inactive"
-            self._results = [
-                r
-                for r in self.items_store.values()
-                if r["user_id"] == user_id
-                and r["state"] == target_state
-                and (
-                    pattern in r["title"].lower()
-                    or pattern in r["summary"].lower()
-                    or pattern in r["content"].lower()
-                )
-            ]
+            if "DEPARTMENT = 'PLANNING'" in normalized:
+                self._results = [
+                    r for r in self.items_store.values()
+                    if r["user_id"] == user_id and r["state"] == "active" and r["department"] == "planning"
+                ]
+            elif "ILIKE" in normalized:
+                self._results = [
+                    r
+                    for r in self.items_store.values()
+                    if r["user_id"] == user_id
+                    and r["state"] == target_state
+                    and (
+                        pattern in r["title"].lower()
+                        or pattern in r["summary"].lower()
+                        or pattern in r["content"].lower()
+                    )
+                ]
+            else:
+                self._results = [
+                    r for r in self.items_store.values()
+                    if r["user_id"] == user_id and r["state"] == "active"
+                ]
         elif normalized.startswith("SELECT ID, RAW_TEXT"):
             user_id = params[0]
             pattern = params[1].strip("%").lower()
@@ -92,6 +105,21 @@ class FakeCursor:
                 for r in self.inbox_store
                 if r["user_id"] == user_id and pattern in r["raw_text"].lower()
             ]
+        elif normalized.startswith("UPDATE ITEMS SET STATE = 'ACTIVE'"):
+            item_id, user_id = params
+            row = self.items_store.get(item_id)
+            if row and row["user_id"] == user_id:
+                row["state"] = "active"
+                self._result = row
+            else:
+                self._result = None
+        elif normalized.startswith("SELECT KEY, VALUE FROM BASE_LAYER"):
+            self._results = []
+        elif "FROM THREADS" in normalized:
+            self._result = None
+            self._results = []
+        elif normalized.startswith("INSERT INTO THREADS") or normalized.startswith("INSERT INTO SESSIONS"):
+            self._result = {"id": uuid4()}
 
     def fetchone(self):
         return self._result
@@ -131,9 +159,14 @@ def _make_client(monkeypatch):
     monkeypatch.setattr(app_main, "get_settings", lambda: test_settings)
     monkeypatch.setattr(mcp_server, "get_settings", lambda: test_settings)
     monkeypatch.setattr(oauth, "get_settings", lambda: test_settings)
+    monkeypatch.setattr(search_service, "get_settings", lambda: test_settings)
+    monkeypatch.setattr(worker, "get_settings", lambda: test_settings)
+    monkeypatch.setattr(search_service, "embed_text", lambda _: None)
+    monkeypatch.setattr(mcp_server, "trigger_background_process", lambda _: None)
     conn_factory = lambda: FakeConnection(items_store, inbox_store)
     monkeypatch.setattr(app_main, "get_connection", conn_factory)
     monkeypatch.setattr(mcp_server, "get_connection", conn_factory)
+    monkeypatch.setattr(search_service, "get_connection", conn_factory)
     transport = httpx.ASGITransport(app=app_main.app)
     return httpx.AsyncClient(transport=transport, base_url="http://test")
 
@@ -232,7 +265,7 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                 )
                 assert list_resp.status_code == 200
                 tool_names = [t["name"] for t in list_resp.json()["result"]["tools"]]
-                assert set(tool_names) == {"get_briefing", "capture", "search"}
+                assert set(tool_names) == {"get_briefing", "capture", "search", "get_item", "log_session"}
 
                 cap_resp = await client.post(
                     "/mcp",
@@ -324,4 +357,33 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                 )
                 assert r_mcp.status_code == 200
 
+                log_resp = await client.post(
+                    "/mcp",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 6,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "log_session",
+                            "arguments": {
+                                "title": "Hostel planning",
+                                "key_points": ["Need to renew hostel pass"],
+                                "subject": "Hostel",
+                            },
+                        },
+                    },
+                )
+                assert log_resp.status_code == 200
+                assert "Session logged." in str(log_resp.json())
+
     asyncio.run(run())
+
+
+def test_invalid_groq_output_falls_back_to_dump():
+    fallback = worker._fallback_dump_item("Some random thought", "Invalid JSON")
+    assert fallback.department == "dump"
+    assert "needs_review" in fallback.tags

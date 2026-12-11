@@ -1,0 +1,239 @@
+"""Background inbox worker, duplicate detector, and idle session closer (Phase 3)."""
+
+import threading
+from uuid import UUID
+from psycopg.types.json import Jsonb
+
+from app.ai_clients import (
+    ClassifiedInboxItem,
+    classify_inbox_item,
+    embed_text,
+)
+from app.config import get_settings
+from app.db import get_connection
+
+
+def _vector_literal(vec: list[float] | None) -> str | None:
+    if not vec:
+        return None
+    return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+
+
+def _fallback_dump_item(raw_text: str, error_msg: str) -> ClassifiedInboxItem:
+    """Fallback when Groq output fails validation: put in dump and flag it."""
+    clean = raw_text.strip()
+    title = (clean[:77] + "...") if len(clean) > 80 else (clean or "Captured entry")
+    return ClassifiedInboxItem(
+        department="dump",
+        kind="idea",
+        title=title,
+        summary=clean[:400],
+        tags=["needs_review"],
+        labels=["dump"],
+        due_date=None,
+        people=[],
+        goal_hint=None,
+    )
+
+
+def _check_duplicates(
+    conn, user_id: str, new_item_id: UUID, vec_str: str | None
+) -> None:
+    """Propose merges for very similar items (>= 0.85 cosine similarity); never auto-merge."""
+    if not vec_str:
+        return
+    with conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT id, title, 1 - (embedding <=> %s::vector) AS similarity
+            FROM items
+            WHERE user_id = %s
+              AND id <> %s
+              AND embedding IS NOT NULL
+              AND (1 - (embedding <=> %s::vector)) >= 0.85
+            ORDER BY similarity DESC
+            LIMIT 3
+            """,
+            (vec_str, user_id, new_item_id, vec_str),
+        )
+        matches = cur.fetchall()
+        for match in matches:
+            cur.execute(
+                """
+                INSERT INTO duplicate_proposals (
+                    user_id, item_a_id, item_b_id, similarity, reason, status
+                )
+                VALUES (%s, %s, %s, %s, %s, 'pending')
+                """,
+                (
+                    user_id,
+                    new_item_id,
+                    match["id"],
+                    float(match["similarity"]),
+                    f"High meaning similarity with '{match['title']}'",
+                ),
+            )
+
+
+def process_inbox_item(inbox_id: UUID) -> bool:
+    """Process one inbox row: classify with Groq, embed, save item, and propose duplicates."""
+    settings = get_settings()
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, user_id, raw_text, status
+                FROM inbox
+                WHERE id = %s AND user_id = %s
+                """,
+                (inbox_id, settings.owner_user_id),
+            )
+            row = cur.fetchone()
+        if not row or row["status"] != "new":
+            return False
+
+    raw_text = row["raw_text"]
+    user_id = row["user_id"]
+    validation_error: str | None = None
+
+    try:
+        classified = classify_inbox_item(raw_text)
+    except Exception as exc:
+        validation_error = str(exc)
+        classified = _fallback_dump_item(raw_text, validation_error)
+
+    embed_input = f"{classified.title}\n{classified.summary}\n{raw_text}"
+    vec = embed_text(embed_input)
+    vec_str = _vector_literal(vec)
+
+    metadata: dict = {}
+    if classified.due_date:
+        metadata["due_date"] = classified.due_date
+    if classified.people:
+        metadata["people"] = classified.people
+    if classified.goal_hint:
+        metadata["goal_hint"] = classified.goal_hint
+    if validation_error:
+        metadata["needs_review"] = True
+        metadata["validation_error"] = validation_error[:300]
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO items (
+                    user_id, department, kind, title, summary, content,
+                    tags, labels, embedding, metadata
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s)
+                RETURNING id
+                """,
+                (
+                    user_id,
+                    classified.department,
+                    classified.kind,
+                    classified.title,
+                    classified.summary,
+                    raw_text,
+                    classified.tags,
+                    classified.labels,
+                    vec_str,
+                    Jsonb(metadata),
+                ),
+            )
+            new_item_id = cur.fetchone()["id"]
+
+            _check_duplicates(conn, user_id, new_item_id, vec_str)
+
+            cur.execute(
+                """
+                UPDATE inbox
+                SET status = 'processed', item_id = %s, processed_at = NOW(),
+                    error_message = %s
+                WHERE id = %s
+                """,
+                (new_item_id, validation_error[:300] if validation_error else None, inbox_id),
+            )
+        conn.commit()
+    return True
+
+
+def trigger_background_process(inbox_id: UUID) -> None:
+    """Fire-and-forget background thread so capture replies immediately."""
+    t = threading.Thread(
+        target=_safe_process_inbox,
+        args=(inbox_id,),
+        daemon=True,
+    )
+    t.start()
+
+
+def _safe_process_inbox(inbox_id: UUID) -> None:
+    try:
+        process_inbox_item(inbox_id)
+    except Exception as exc:
+        try:
+            settings = get_settings()
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        UPDATE inbox SET status = 'failed', error_message = %s
+                        WHERE id = %s AND user_id = %s
+                        """,
+                        (str(exc)[:300], inbox_id, settings.owner_user_id),
+                    )
+                conn.commit()
+        except Exception:
+            pass
+
+
+def close_idle_sessions(idle_minutes: int = 30) -> int:
+    """Close sessions idle for >30 minutes and build a fallback summary if none arrived."""
+    settings = get_settings()
+    closed = 0
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT id, title, summary, created_at, last_activity_at
+                FROM sessions
+                WHERE user_id = %s
+                  AND status = 'open'
+                  AND last_activity_at < NOW() - (%s || ' minutes')::interval
+                """,
+                (settings.owner_user_id, str(idle_minutes)),
+            )
+            stale = cur.fetchall()
+            for sess in stale:
+                summary = sess["summary"]
+                title = sess["title"]
+                if not summary:
+                    cur.execute(
+                        """
+                        SELECT raw_text FROM inbox
+                        WHERE user_id = %s AND created_at BETWEEN %s AND %s
+                        ORDER BY created_at ASC
+                        LIMIT 10
+                        """,
+                        (settings.owner_user_id, sess["created_at"], sess["last_activity_at"]),
+                    )
+                    captured = [r["raw_text"][:100] for r in cur.fetchall()]
+                    summary = (
+                        "Auto-closed after 30m idle. Captured: " + "; ".join(captured)
+                        if captured
+                        else "Auto-closed after 30m idle with no captured items."
+                    )
+                if not title:
+                    title = "Session " + sess["created_at"].strftime("%Y-%m-%d %H:%M")
+                cur.execute(
+                    """
+                    UPDATE sessions
+                    SET status = 'closed', title = %s, summary = %s
+                    WHERE id = %s
+                    """,
+                    (title, summary[:1000], sess["id"]),
+                )
+                closed += 1
+        conn.commit()
+    return closed

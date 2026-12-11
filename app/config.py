@@ -12,6 +12,11 @@ class Settings(BaseSettings):
     owner_user_id: str = "owner"
     oauth_client_id: str = "bingo-gemini"
     oauth_client_secret: str = ""
+    groq_api_key: str = ""
+    groq_model: str = "openai/gpt-oss-120b"
+    gemini_embedding_api_key: str = ""
+    gemini_embedding_model: str = "gemini-embedding-2"
+    embedding_dimensions: int = 768
 
     model_config = SettingsConfigDict(
         env_file=".env",
