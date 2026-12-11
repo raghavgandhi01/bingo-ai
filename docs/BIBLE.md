@@ -7,16 +7,16 @@
 ## 1. Status
 
 - **Current Phase:** Phase 0 — Preparation
-- **Current Step:** 0.2 Complete; 0.4 Research Complete (checking Gemini Custom Apps availability in India); 0.5 Tool Proposal ready for owner approval.
-- **What works:** Project folder, git repository, and documentation structure created; owner preferences recorded; service limits researched.
-- **What is broken / missing:** Need owner to verify whether **Custom apps (MCP)** is visible in their Gemini app (`gemini.google.com` -> Settings -> Connected Apps), and approve the 7 tools before creating database/hosting accounts.
+- **Current Step:** 0.5 Complete (7 tools approved); 0.3 In Progress (owner creating Neon database & Render hosting accounts).
+- **What works:** Project folder, git repository, docs structure, verified service facts, Gemini Custom Apps availability confirmed in India, and 7-tool contract approved.
+- **What is broken / missing:** Database and hosting accounts not created yet.
 
 ---
 
 ## 2. Next step
 
-1. Owner checks if `Custom apps` (MCP) is available in their personal Gemini app in India, and approves the 7 proposed tools (Step 0.5).
-2. Once confirmed, give owner click-by-click steps to create the database and hosting accounts (Step 0.3).
+1. Owner creates free **Neon** (database) and **Render** (hosting) accounts (Step 0.3).
+2. Begin **Phase 1: Foundation** — design database tables, build FastAPI + MCP skeleton with owner-token auth, deploy to Render, and test.
 
 ---
 
@@ -85,7 +85,17 @@ Not built yet. Planned flow:
 
 ## 7. Tool contract
 
-*To be proposed and approved by the owner in Step 0.5.*
+Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will be added as each tool is implemented in Phases 2–5.
+
+| Tool | Purpose | Who triggers it |
+|---|---|---|
+| `get_briefing` | Start-of-chat summary: owner's rules, open Deadlines, Goals, Today, relevant items | Automatic (Gemini calls at start of chat) |
+| `capture` | Instantly saves raw input (thoughts, tangents, research findings) to inbox; sorted in background | Automatic (Gemini calls for anything worth keeping) |
+| `search` | Finds items by meaning and exact words (active first, then inactive) | Automatic (Gemini calls before saying "I don't know") |
+| `get_item` | Opens one full item by id; counts as "selected" to reactivate inactive items | Automatic (Gemini calls when using a search result) |
+| `manage_plan` | Single tool with `action`: `add`, `update`, `complete`, `drop`, `snooze`, `split`, `set_reminder`, `suggest_today`, `approve_today`, `next_step` | Automatic on natural requests (approving Today asks owner) |
+| `log_session` | Saves short chat recap: title, key points, decisions, open items (server writes fallback after 30m idle) | Semi-automatic (on wrap-up or "log this session") |
+| `forget` | Permanent delete from DB (and later Drive) | Manual confirmation required before deleting |
 
 ---
 

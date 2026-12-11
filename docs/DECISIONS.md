@@ -13,3 +13,8 @@ Every design or scope decision is recorded here with date, what was decided, why
 - **What:** Country: India; Time zone: IST (`+05:30`); Quiet hours: **None** (reminders allowed anytime); Daily brief: **3 times a day** (exact times configurable in settings).
 - **Why:** Owner's sleep and wake times are not fixed.
 - **Approved by:** Owner
+
+## 2026-12-11 — Approved 7 Gemini Tools (Step 0.5)
+- **What:** Approved the 7-tool contract (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`, `forget`).
+- **Why:** Keeps the tool list small and unmistakable for Gemini while covering capture, recall, planning, session logging, and forgetting. (`manage_plan` may split out `plan_assist` in Phase 4.4 if voice testing shows it's too crowded.)
+- **Approved by:** Owner
