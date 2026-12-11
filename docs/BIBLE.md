@@ -6,17 +6,19 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 0 — Preparation
-- **Current Step:** 0.5 Complete (7 tools approved); 0.3 In Progress (owner creating Neon database & Render hosting accounts).
-- **What works:** Project folder, git repository, docs structure, verified service facts, Gemini Custom Apps availability confirmed in India, and 7-tool contract approved.
-- **What is broken / missing:** Database and hosting accounts not created yet.
+- **Current Phase:** Phase 0 — Complete; Ready for Phase 1 — Foundation
+- **Current Step:** Phase 0.3 Complete (Neon database & Render hosting accounts ready).
+- **What works:** Project folder, git repository, docs structure, verified service facts, owner preferences, 7-tool contract approval, Neon account, and Render account.
+- **What is broken / missing:** No database tables, backend code, or live deployment yet (starts in Phase 1).
 
 ---
 
 ## 2. Next step
 
-1. Owner creates free **Neon** (database) and **Render** (hosting) accounts (Step 0.3).
-2. Begin **Phase 1: Foundation** — design database tables, build FastAPI + MCP skeleton with owner-token auth, deploy to Render, and test.
+Start **Phase 1: Foundation**:
+1. Design and create the database tables in Neon (with `pgvector` enabled).
+2. Build the FastAPI backend skeleton with owner-token authentication, health check, save item, and read item.
+3. Deploy to Render, test the live public link, and update the Bible.
 
 ---
 
@@ -37,8 +39,8 @@
 Not built yet. Planned flow:
 - **Owner** talks/types in **Gemini AI Pro app** -> connects via **MCP** to **our web app** -> uses **Groq** (background sorting/summarizing + 3 fast actions) and **Database** -> **5-minute scheduler** sends **Telegram** reminders.
 - **Accounts status:**
-  - Database account: *Pending (Phase 0.3)*
-  - Hosting account: *Pending (Phase 0.3)*
+  - Database account (Neon): **Ready**
+  - Hosting account (Render): **Ready**
   - Groq account: *Later (Phase 3)*
   - Google Drive access: *Later (Phase 5)*
   - Telegram bot: *Later (Phase 6)*
