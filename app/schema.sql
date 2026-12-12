@@ -194,3 +194,17 @@ CREATE TABLE IF NOT EXISTS completed_wins (
 );
 
 CREATE INDEX IF NOT EXISTS idx_completed_wins_user ON completed_wins (user_id, completed_at DESC);
+
+-- Phase 5: 1-line recall history for 60-day dormant items
+
+CREATE TABLE IF NOT EXISTS history (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    summary_line TEXT NOT NULL,
+    drive_file_id TEXT NULL,
+    archived_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_history_user_archived ON history (user_id, archived_at DESC);

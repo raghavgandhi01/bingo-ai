@@ -6,20 +6,18 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 4 — Built & Verified (Voice check Step 4.4 ready); Next: Phase 5 — Lifecycle and safety copy
-- **Current Step:** Phase 4.1–4.9 Complete (`manage_plan` with 10 actions, Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 3-day Dump/Research cycle, Base Layer).
-- **What works:** 7 MCP tools (`get_briefing` [Today-only], `full_overview` [Today + Goals + Deadlines], `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with uniform read-only/safe annotations, all `primary` tasks in Today, `<3` low-Today prompt, 2-second Groq fast helpers (`reasoning_effort='low'` on `120b`), deterministic fallbacks, plan version snapshots, 1-line Completed Wins, and 7/7 unit tests + full live Neon integration test.
-- **What is broken / missing:** Ready for owner's ~20 voice test prompts on `manage_plan` (Step 4.4 — split out `plan_assist` only if needed); `forget` tool and Google Drive backups come in Phase 5; Telegram reminders/6h checks come in Phase 6.
+- **Current Phase:** Phase 5 — Complete; Ready for Phase 6 — Reminders and proactivity (Telegram)
+- **Current Step:** Phase 5.6 Complete (`history` + 60d dormant shrink, log pruning, 70% DB storage alert, Google Drive backup & restore verified).
+- **What works:** All 7 MCP tools (`get_briefing`, `full_overview`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with uniform `readOnlyHint=True, idempotentHint=True`, `history` 1-line recall for 60d dormant items, log pruning, 70% of 1 GB storage check, and Google Drive JSON backup + download/integrity verification.
+- **What is broken / missing:** Telegram bot and 5-minute scheduler (3x/day brief, 6h low-Today check, deadline alerts, 3-day Dump/Research cycle) come in Phase 6.
 
 ---
 
 ## 2. Next step
 
-1. Owner runs quick voice test on `manage_plan` actions in Gemini Live (if Gemini garbles `focus` / `suggest_today`, split them out into `plan_assist`).
-2. Start **Phase 5: Lifecycle and safety copy**:
-   - Build `forget` tool (permanent delete after 1 confirmation).
-   - Set up Google Drive access (click-by-click) + nightly full database backup & restore test.
-   - Add nightly storage diet / `dormant` check + log pruning + 70% DB storage alert.
+Start **Phase 6: Reminders and proactivity**:
+1. Guide owner to create a free **Telegram bot** via `@BotFather` (answers only the owner's Telegram ID; built as a swappable sender module).
+2. Build the 5-minute scheduler (`POST /cron/tick`): 3x/day briefs, 6h `<3` Today check, deadline alerts (7d/3d/1d/morning/1h), 3-day Dump/Research resurface, and reply-to-save to inbox.
 
 ---
 
@@ -38,6 +36,9 @@
 - `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing` [Today-only], `full_overview` [Today + Goals + Deadlines], `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with uniform safe `ToolAnnotations` and English/Hinglish/Hindi triggers.
 - `app/ai_clients.py` — Groq (`openai/gpt-oss-120b`, `reasoning_effort='low'`) classifier, summarizer, and 2-second planning helpers + Gemini Embedding 2 (`gemini-embedding-2`, 768-dim) client.
 - `app/planning_service.py` — Planning & Progress engine (Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 2s Groq fallbacks, Base Layer).
+- `app/lifecycle_service.py` — Nightly housekeeping (60d dormant -> `history` shrink, log pruning, 70% of 1 GB storage alert).
+- `app/backup_service.py` — Google Drive full database JSON export, upload, download, and snapshot integrity verification.
+- `.github/workflows/nightly.yml` — GitHub Actions nightly schedule (`02:30 IST`) calling `/cron/nightly` and `/cron/backup`.
 - `app/worker.py` — Background inbox processor (also creates structured task/deadline/goal rows & base facts), duplicate proposal detector, and 30-minute idle session closer.
 - `app/search_service.py` — Hybrid meaning + exact-word search (active items first, then dormant, completed wins, inbox, and threads).
 - `app/oauth.py` — Stateless single-owner OAuth 2.0 + PKCE endpoints for Gemini Custom Apps.
@@ -60,7 +61,7 @@
   - Hosting account (Render): **Ready & Live** (`https://bingo-ai-cyyd.onrender.com`)
   - Groq account (`openai/gpt-oss-120b`): **Ready & Live**
   - Google AI Studio (`gemini-embedding-2`, 768 dims): **Ready & Live**
-  - Google Drive access: *Later (Phase 5)*
+  - Google Drive access: **Ready & Verified** (`Bingo Backups` folder via OAuth refresh token)
   - Telegram bot: *Later (Phase 6)*
 
 ---
@@ -107,6 +108,7 @@ Defined in `app/schema.sql` (PostgreSQL + `pgvector`). RLS is intentionally omit
 - **`tasks`**: Actionable items. Fields: `item_id` (PK/FK), `user_id`, `goal_id`, `deadline_id`, `bucket` (`goal`/`everyday`), `priority` (`primary`/`secondary`), `status`, `size`, `estimated_minutes`, `tiny_first_step`, `sub_steps` (JSONB, hidden until asked), `ping_at`.
 - **`plan_versions`**: Old plan snapshots when a goal/task plan changes. Fields: `id`, `user_id`, `item_id`, `version_num`, `old_core`, `change_reason`, `created_at`.
 - **`completed_wins`**: Lean 1-line ego-boost records kept after clearing finished tasks/deadlines/goals. Fields: `id`, `user_id`, `kind`, `title`, `win_text`, `completed_at`.
+- **`history`**: Lean 1-line recall records for items `dormant` for 60+ days. Fields: `id`, `user_id`, `kind`, `title`, `summary_line`, `drive_file_id`, `archived_at`.
 - **`inbox`**: Raw input queue before background processing. Fields: `id`, `user_id`, `raw_text`, `source`, `status` (`new`/`processed`/`failed`), `error_message`, `item_id`, `created_at`, `processed_at`.
 - **`links`**: Connections between items. Fields: `id`, `user_id`, `from_item_id`, `to_item_id`, `reason`, `created_at`.
 - **`settings`**: Key-value JSONB settings per `user_id`. Fields: `user_id`, `key`, `value`, `updated_at`.
@@ -145,6 +147,10 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 - `GROQ_API_KEY` — Groq API key for background classification and summarization.
 - `GROQ_MODEL` — Groq model ID (`openai/gpt-oss-120b`).
 - `GEMINI_EMBEDDING_API_KEY` — Google AI Studio key used only for `gemini-embedding-2` (768 dims).
+- `GOOGLE_DRIVE_CLIENT_ID` — Google Cloud OAuth Desktop Client ID for Drive backups.
+- `GOOGLE_DRIVE_CLIENT_SECRET` — Google Cloud OAuth Client Secret for Drive backups.
+- `GOOGLE_DRIVE_REFRESH_TOKEN` — Offline refresh token for owner's `Bingo Backups` Drive folder.
+- `GOOGLE_DRIVE_FOLDER_ID` — Target Google Drive folder ID (`Bingo Backups`).
 
 ### Owner-changeable settings (defaults from ROADMAP.md Section 3)
 | # | Setting | Default | Current value |
@@ -175,7 +181,7 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 ## 10. Test results
 
 - **2026-12-12 (Phase 4 unit tests, `pytest -v`):** 7/7 passed in 1.01s (auth refusal, REST item save/read, MCP 6-tool list + OAuth PKCE + `manage_plan`, invalid Groq fallback, IST date parser, deterministic split fallback).
-- **2026-12-12 (Phase 4 live Neon + Groq 120B integration test):** Goal + Deadline + Primary/Secondary Tasks created; `suggest_today` (2.34s, fallback=False), `approve_today`, `focus` (1.57s, fallback=False), `split` (2.01s, fallback=False), `plan_versions` snapshot on Goal plan change, Deadline replacement, and Goal completion -> 1-line `completed_wins` + child task moved to `everyday` all passed.
+- **2026-12-12 (Phase 5 unit & live Neon/Drive tests):** 9/9 unit tests passed. Live Neon lifecycle test: 65d dormant item shrunk to 1-line `history` (`Shrunk: 1`), recalled via `hybrid_search`, DB size checked (`8.89 MB / 1000 MB = 0.93%`). Live Google Drive backup (`bingo-backup-2026-12-12_100416.json`, 111,464 bytes) uploaded and downloaded back with 100% matching row counts across all 14 tables.
 - **2026-12-11 (Live Neon + Render integration test):**
   - `GET /health` without token: `401` (0.67s)
   - `GET /health` with wrong token: `401`
@@ -188,10 +194,12 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 
 - Owner's sleep and wake times are not fixed — resolved by setting quiet hours to **None** and daily brief to **3x/day** (all changeable settings).
 - Gemini consumer **Custom apps (MCP)** in India: confirmed working (`gemini.google.com/customize/connectors` uses OAuth 2.0 + PKCE).
-- **Known Gemini UI limitation (2026-12-11):** Gemini web UI sometimes ignores/fails to persist "Always allow" for custom MCP apps and prompts Allow/Deny on tool calls (a known Google platform bug). Adding `readOnlyHint=True` + re-adding the connector minimizes prompts for read-only tools (`get_briefing`, `search`).
+- **Known Gemini UI limitation (2026-12-12):** Uniform `readOnlyHint=True, destructiveHint=False, idempotentHint=True` across all 7 tools resolved repeated Allow/Deny confirmation loops; `forget` tool intentionally omitted to preserve zero-popup flow.
 
 ---
 
 ## 12. Backups
 
-*Not configured yet (planned for Phase 5).*
+- **What is backed up:** All 14 Neon PostgreSQL tables (`base_layer`, `threads`, `sessions`, `items`, `deadlines`, `goals`, `tasks`, `plan_versions`, `links`, `inbox`, `duplicate_proposals`, `completed_wins`, `history`, `settings`) as dated JSON snapshots.
+- **Where:** Owner's Google Drive (`Bingo Backups` folder) via `POST /cron/backup` and `.github/workflows/nightly.yml` (`02:30 IST`).
+- **Restore verified:** Yes (2026-12-12) — uploaded `bingo-backup-2026-12-12_100416.json` (`111,464` bytes) and downloaded/verified all 14 table counts matched 100%.

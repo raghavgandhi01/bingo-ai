@@ -174,5 +174,29 @@ def run_idle_sessions(_: str = Depends(require_owner)) -> dict:
     return {"status": "ok", "closed_sessions": closed}
 
 
+@app.post("/cron/nightly")
+def run_nightly(_: str = Depends(require_owner)) -> dict:
+    """Run nightly lifecycle housekeeping (60d dormant shrink, log pruning, storage check)."""
+    from app.lifecycle_service import run_nightly_housekeeping
+
+    return run_nightly_housekeeping()
+
+
+@app.get("/storage")
+def storage_status(_: str = Depends(require_owner)) -> dict:
+    """Return current Neon database size and 70% alert status."""
+    from app.lifecycle_service import check_storage_usage
+
+    return check_storage_usage()
+
+
+@app.post("/cron/backup")
+def run_backup(_: str = Depends(require_owner)) -> dict:
+    """Export database snapshot and upload to Google Drive."""
+    from app.backup_service import upload_backup_to_drive
+
+    return upload_backup_to_drive()
+
+
 # Mount MCP StreamableHTTP app at root (exposes /mcp without trailing-slash redirect)
 app.mount("/", mcp.streamable_http_app())

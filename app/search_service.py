@@ -32,7 +32,7 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
                   AND state = ANY(%s)
                   AND (
                     title ILIKE %s OR summary ILIKE %s OR content ILIKE %s
-                    OR (embedding IS NOT NULL AND (1 - (embedding <=> %s::vector)) >= 0.45)
+                    OR (embedding IS NOT NULL AND (1 - (embedding <=> %s::vector)) >= 0.60)
                   )
                 ORDER BY score DESC, last_touched_at DESC
                 LIMIT %s
@@ -123,7 +123,30 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
                             }
                         )
 
-            # 4. Any brand-new unprocessed inbox items
+            # 4. Archived 1-line history (60-day dormant items) — always include exact/word matches
+            cur.execute(
+                """
+                SELECT id, kind, title, summary_line, archived_at
+                FROM history
+                WHERE user_id = %s AND (title ILIKE %s OR summary_line ILIKE %s)
+                ORDER BY archived_at DESC
+                LIMIT %s
+                """,
+                (settings.owner_user_id, pattern, pattern, limit),
+            )
+            for r in cur.fetchall():
+                if len(results) < limit:
+                    results.append(
+                        {
+                            "id": str(r["id"]),
+                            "source": "history",
+                            "kind": r["kind"],
+                            "title": r["summary_line"],
+                            "archived_at": r["archived_at"].strftime("%Y-%m-%d"),
+                        }
+                    )
+
+            # 5. Any brand-new unprocessed inbox items
             if len(results) < limit:
                 cur.execute(
                     """

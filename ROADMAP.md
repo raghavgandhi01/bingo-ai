@@ -202,13 +202,13 @@ Start with these 7. Each must have a short, unmistakable description, because Ge
 
 | Tool | What it does |
 |---|---|
-| `get_briefing` | Start-of-chat summary: owner's rules, open Deadlines, Goals, Today, a few relevant items |
+| `get_briefing` | Today-only summary: Today's `primary` tasks + deadlines due today + missed deadlines, rules, wins |
+| `full_overview` | Big-picture view of 3 distinct sections: Today, Goals, Deadlines |
 | `capture` | Saves anything the owner said or found (thoughts, tangents, research findings). Instant. Sorted afterward |
-| `search` | Finds items by meaning and exact words. Active first, then inactive |
-| `get_item` | Opens one full item by id. Counts as "selected" for reactivation |
+| `search` | Finds items by meaning and exact words. Active first, then dormant, wins, and history |
+| `get_item` | Opens one full item by id. Counts as "selected" for waking dormant items |
 | `manage_plan` | One tool with an `action`: add, update, complete, drop, split, show_substeps, focus, suggest_today, approve_today, set_ping |
 | `log_session` | Gemini sends a short recap of the conversation: title, key points, decisions, open items |
-| `forget` | Permanent delete after confirmation |
 
 **Reply rules:**
 
@@ -225,7 +225,6 @@ Start with these 7. Each must have a short, unmistakable description, because Ge
 - Whenever you use an item from a search in your answer, open it with `get_item` first. This is what keeps it active.
 - Call `capture` with the research label after doing research.
 - Call `log_session` when the owner says "log this session" and when a conversation seems finished.
-- Confirm before `forget`.
 
 ---
 
@@ -325,9 +324,9 @@ Each phase has: **Plain summary**, **Steps**, **Done when**, **Stop and ask**.
 **Steps:**
 
 5.1 Make sure every use or edit updates the last-touched time.
-5.2 Nightly storage diet & lifecycle sweep: keep `primary`/`secondary` tasks active, keep completed items shrunk to 1-line `completed_wins`, and check `dormant` Dump/Research items for Phase 7 compression.
+5.2 Nightly storage diet & lifecycle sweep: keep `primary`/`secondary` tasks active, keep completed items shrunk to 1-line `completed_wins`, and shrink items `dormant` for 60 days into a 1-line `history` record.
 5.3 Reactivation on selection: a `dormant` item wakes up only when opened with `get_item` or acted on with `manage_plan`. Do not try to detect whether Gemini mentioned an item in its reply. The server cannot see that.
-5.4 `forget`: one confirmation, then permanent removal of the item (and any win/links).
+5.4 (`forget` tool skipped per 2026-12-12 owner decision — use `manage_plan` `drop`/`dormant` + 60-day `history` shrink instead.)
 5.5 Give the owner click-by-click steps to set up Google Drive access. This is the most tedious setup in the project, so go one small step at a time. Then build the nightly backup of the whole database to Drive. **Test restoring it.**
 5.6 Prune old job logs. Add an alert when the free database is 70% full.
 

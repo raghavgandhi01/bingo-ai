@@ -54,3 +54,11 @@ Every design or scope decision is recorded here with date, what was decided, why
   3. Kept general/`secondary` tasks out of both tools (only fetched separately when asked).
 - **Why:** Prevents Today's checklist from mixing with broader Goals and future Deadlines while keeping a dedicated one-call overview of all three.
 - **Approved by:** Owner
+
+## 2026-12-12 — Phase 5: Drop `forget` Tool & Add `history` + 60-Day Dormant Shrink
+- **What:**
+  1. Dropped the `forget` MCP tool completely (replaced `forget` in the 7-tool list with `full_overview`, keeping all 7 tools uniformly `readOnlyHint=True, idempotentHint=True` with zero destructive prompts).
+  2. Added a lightweight `history` table (`id`, `user_id`, `kind`, `title`, `summary_line`, `drive_file_id`, `archived_at`). Items marked `dormant` for **60 days** automatically shrink into a 1-line `history` record (and heavy body/embedding are cleared).
+  3. Kept nightly Google Drive full database backup + restore test, automatic log pruning, and 70% of 1 GB storage alert.
+- **Why:** A dedicated delete tool (`forget`) risks triggering Gemini permission popups; `manage_plan` already supports `drop`/`dormant`, and shrinking 60-day dormant items to 1-line `history` keeps Neon well below 70% of 1 GB for years.
+- **Approved by:** Owner

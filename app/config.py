@@ -17,6 +17,10 @@ class Settings(BaseSettings):
     gemini_embedding_api_key: str = ""
     gemini_embedding_model: str = "gemini-embedding-2"
     embedding_dimensions: int = 768
+    google_drive_client_id: str = ""
+    google_drive_client_secret: str = ""
+    google_drive_refresh_token: str = ""
+    google_drive_folder_id: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

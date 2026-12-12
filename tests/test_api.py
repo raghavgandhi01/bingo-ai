@@ -128,7 +128,7 @@ class FakeCursor:
         elif "FROM TASKS" in normalized or "FROM DEADLINES" in normalized or "FROM COMPLETED_WINS" in normalized:
             self._result = {"cnt": 0}
             self._results = []
-        elif "FROM THREADS" in normalized:
+        elif "FROM THREADS" in normalized or "FROM HISTORY" in normalized:
             self._result = None
             self._results = []
         elif normalized.startswith("INSERT INTO THREADS") or normalized.startswith("INSERT INTO SESSIONS"):
@@ -472,3 +472,17 @@ def test_deterministic_split_fallback():
     tiny, steps = planning_service._deterministic_split("Write DBMS report")
     assert "Write DBMS report" in tiny
     assert len(steps) == 3
+
+
+def test_storage_alert_threshold_math():
+    from app.lifecycle_service import FREE_DB_LIMIT_BYTES
+
+    assert FREE_DB_LIMIT_BYTES == 1_000_000_000
+
+
+def test_backup_integrity_check():
+    from app.backup_service import BACKUP_TABLES, verify_backup_integrity
+
+    fake_snapshot = {"exported_at": "2026-12-12T00:00:00Z", "version": 1, "tables": {t: [] for t in BACKUP_TABLES}}
+    counts = verify_backup_integrity(fake_snapshot)
+    assert len(counts) == len(BACKUP_TABLES)
