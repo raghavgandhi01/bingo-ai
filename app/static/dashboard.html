@@ -1,0 +1,1020 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Bingo — Personal Second Brain</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=Lora:ital,wght@0,500;0,600;1,400&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/3d-force-graph@1.73.3/dist/3d-force-graph.min.js"></script>
+  <style>
+    :root {
+      --bg: #FAF3E0;
+      --sidebar: #F5ECD4;
+      --card: #FFFDF7;
+      --card-hover: #FFF9EB;
+      --border: #E6D9BC;
+      --ink: #2C251F;
+      --muted: #7C7063;
+      --sage: #487A5A;
+      --sage-bg: #E5F0E8;
+      --terra: #C56A42;
+      --terra-bg: #FBE9E0;
+      --slate: #4B667D;
+      --slate-bg: #E6EEF4;
+      --honey: #A67921;
+      --honey-bg: #F9EFD6;
+      --danger: #B5473E;
+      --danger-bg: #FCE8E6;
+      --radius: 12px;
+      --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
+      --font-serif: 'Lora', Georgia, serif;
+    }
+
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: var(--font-sans);
+      background: var(--bg);
+      color: var(--ink);
+      height: 100vh;
+      overflow: hidden;
+      -webkit-font-smoothing: antialiased;
+    }
+
+    /* Auth Gate */
+    #authScreen {
+      height: 100vh;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .auth-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 18px;
+      padding: 36px 32px;
+      max-width: 400px;
+      width: 100%;
+      box-shadow: 0 12px 32px rgba(44, 37, 31, 0.06);
+    }
+    .auth-card h1 { font-family: var(--font-serif); font-size: 26px; font-weight: 600; margin-bottom: 8px; }
+    .auth-card p { color: var(--muted); font-size: 14px; margin-bottom: 20px; line-height: 1.5; }
+
+    /* App Shell */
+    #appShell { display: none; height: 100vh; flex-direction: column; }
+
+    header.topbar {
+      height: 58px;
+      background: var(--card);
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 0 20px;
+      gap: 12px;
+      flex-shrink: 0;
+    }
+    .brand { display: flex; align-items: baseline; gap: 10px; }
+    .brand h1 { font-family: var(--font-serif); font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
+    .brand span { font-size: 12px; color: var(--muted); }
+
+    .top-actions { display: flex; align-items: center; gap: 10px; }
+    .search-box {
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 999px;
+      padding: 7px 14px;
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      color: var(--ink);
+      width: 230px;
+      outline: none;
+    }
+    .search-box:focus { border-color: var(--terra); }
+
+    .btn {
+      font-family: var(--font-sans);
+      font-size: 13px;
+      font-weight: 500;
+      padding: 7px 14px;
+      border-radius: 9px;
+      border: 1px solid var(--border);
+      background: var(--card);
+      color: var(--ink);
+      cursor: pointer;
+      transition: all 0.15s ease;
+    }
+    .btn:hover { background: var(--card-hover); }
+    .btn-primary { background: var(--ink); color: #FFFDF7; border-color: var(--ink); }
+    .btn-primary:hover { opacity: 0.9; background: var(--ink); }
+    .btn-sage { background: var(--sage); color: #fff; border-color: var(--sage); }
+    .btn-sage:hover { opacity: 0.92; background: var(--sage); }
+    .btn-danger { background: var(--danger-bg); color: var(--danger); border-color: #F2C9C5; }
+    .btn-neural {
+      background: #1A1410;
+      color: #FF8C3B;
+      border-color: #4D2C16;
+      font-weight: 600;
+    }
+    .btn-neural.active {
+      background: #FF6B1A;
+      color: #0D0906;
+      border-color: #FF6B1A;
+      box-shadow: 0 0 14px rgba(255, 107, 26, 0.35);
+    }
+
+    /* Main 3-Pane Workspace */
+    .workspace {
+      display: flex;
+      flex: 1;
+      min-height: 0;
+      position: relative;
+    }
+
+    /* Left Sidebar */
+    aside.sidebar {
+      width: 215px;
+      background: var(--sidebar);
+      border-right: 1px solid var(--border);
+      padding: 16px 12px;
+      display: flex;
+      flex-direction: column;
+      justify-content: space-between;
+      flex-shrink: 0;
+      overflow-y: auto;
+    }
+    .nav-group { display: flex; flex-direction: column; gap: 4px; }
+    .nav-label {
+      font-size: 11px;
+      font-weight: 600;
+      text-transform: uppercase;
+      letter-spacing: 0.06em;
+      color: var(--muted);
+      padding: 8px 10px 4px;
+    }
+    .nav-btn {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      width: 100%;
+      padding: 9px 12px;
+      border: none;
+      background: transparent;
+      border-radius: 9px;
+      font-family: var(--font-sans);
+      font-size: 14px;
+      font-weight: 500;
+      color: var(--ink);
+      cursor: pointer;
+      text-align: left;
+      transition: background 0.14s ease;
+    }
+    .nav-btn:hover { background: rgba(44, 37, 31, 0.06); }
+    .nav-btn.active {
+      background: var(--card);
+      box-shadow: 0 1px 4px rgba(44, 37, 31, 0.07);
+      font-weight: 600;
+    }
+    .nav-count {
+      font-size: 11.5px;
+      color: var(--muted);
+      background: rgba(44, 37, 31, 0.07);
+      padding: 1px 7px;
+      border-radius: 999px;
+    }
+
+    /* Center List Pane */
+    main.list-pane {
+      flex: 1;
+      min-width: 280px;
+      padding: 20px 24px;
+      overflow-y: auto;
+      background: var(--bg);
+    }
+    .pane-header {
+      display: flex;
+      align-items: baseline;
+      justify-content: space-between;
+      margin-bottom: 14px;
+    }
+    .pane-header h2 {
+      font-family: var(--font-serif);
+      font-size: 24px;
+      font-weight: 600;
+    }
+    .pane-header .subtitle { font-size: 13px; color: var(--muted); }
+
+    .item-list { display: flex; flex-direction: column; gap: 8px; }
+    .item-row {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 13px 16px;
+      cursor: pointer;
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 12px;
+      transition: all 0.14s ease;
+    }
+    .item-row:hover { background: var(--card-hover); border-color: #D7C6A2; }
+    .item-row.selected {
+      border-color: var(--terra);
+      box-shadow: 0 0 0 2px rgba(197, 106, 66, 0.15);
+    }
+    .item-title { font-size: 14.5px; font-weight: 500; line-height: 1.35; }
+    .item-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
+    .pills { display: flex; align-items: center; gap: 6px; flex-shrink: 0; flex-wrap: wrap; }
+    .pill {
+      font-size: 11.5px;
+      font-weight: 500;
+      padding: 3px 9px;
+      border-radius: 999px;
+      white-space: nowrap;
+    }
+    .pill-primary { background: var(--terra-bg); color: var(--terra); }
+    .pill-secondary { background: var(--slate-bg); color: var(--slate); }
+    .pill-goal { background: var(--sage-bg); color: var(--sage); }
+    .pill-honey { background: var(--honey-bg); color: var(--honey); }
+    .pill-missed { background: var(--danger-bg); color: var(--danger); }
+
+    /* Right Inspector Pane */
+    aside.inspector {
+      width: 390px;
+      background: var(--card);
+      border-left: 1px solid var(--border);
+      padding: 20px;
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+      gap: 14px;
+      flex-shrink: 0;
+    }
+    .inspector-empty {
+      margin: auto;
+      text-align: center;
+      color: var(--muted);
+      font-size: 14px;
+      padding: 24px;
+      line-height: 1.5;
+    }
+    .field { display: flex; flex-direction: column; gap: 5px; }
+    .field label { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .input, .textarea, .select {
+      font-family: var(--font-sans);
+      font-size: 13.5px;
+      padding: 8px 11px;
+      border-radius: 8px;
+      border: 1px solid var(--border);
+      background: #FFFDF9;
+      color: var(--ink);
+      width: 100%;
+      outline: none;
+    }
+    .input:focus, .textarea:focus, .select:focus { border-color: var(--terra); }
+    .textarea { resize: vertical; min-height: 70px; line-height: 1.45; }
+    .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+
+    .conn-list { display: flex; flex-direction: column; gap: 6px; }
+    .conn-chip {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      background: var(--bg);
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      padding: 6px 10px;
+      font-size: 12.5px;
+    }
+    .conn-chip span { cursor: pointer; font-weight: 500; }
+    .conn-chip span:hover { text-decoration: underline; }
+    .conn-chip button {
+      border: none; background: transparent; color: var(--muted); cursor: pointer; font-size: 15px; padding: 0 4px;
+    }
+
+    .inspector-actions {
+      display: flex;
+      gap: 8px;
+      padding-top: 8px;
+      border-top: 1px solid var(--border);
+      flex-wrap: wrap;
+    }
+
+    /* 3D Neural Mind Map View */
+    #neuralPane {
+      display: none;
+      flex: 1;
+      position: relative;
+      background: #07080D;
+      overflow: hidden;
+    }
+    #graphContainer { width: 100%; height: 100%; }
+    .neural-overlay {
+      position: absolute;
+      top: 16px;
+      left: 16px;
+      z-index: 10;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+      background: rgba(13, 14, 22, 0.78);
+      backdrop-filter: blur(8px);
+      padding: 8px 10px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 107, 26, 0.25);
+    }
+    .neural-pill {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      padding: 5px 11px;
+      border-radius: 999px;
+      border: 1px solid rgba(255, 140, 59, 0.28);
+      background: transparent;
+      color: #F4D8C4;
+      cursor: pointer;
+    }
+    .neural-pill.active {
+      background: #FF6B1A;
+      color: #0B0907;
+      border-color: #FF6B1A;
+      font-weight: 600;
+    }
+    .neural-hint {
+      position: absolute;
+      bottom: 14px;
+      left: 16px;
+      color: rgba(255, 178, 125, 0.72);
+      font-size: 12px;
+      pointer-events: none;
+      z-index: 10;
+    }
+
+    /* Modal for New Item */
+    .modal-backdrop {
+      display: none;
+      position: fixed;
+      inset: 0;
+      background: rgba(44, 37, 31, 0.35);
+      align-items: center;
+      justify-content: center;
+      z-index: 50;
+      padding: 16px;
+    }
+    .modal-card {
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 16px;
+      padding: 24px;
+      max-width: 440px;
+      width: 100%;
+      display: flex;
+      flex-direction: column;
+      gap: 12px;
+      box-shadow: 0 18px 40px rgba(44, 37, 31, 0.16);
+    }
+    .modal-card h3 { font-family: var(--font-serif); font-size: 20px; }
+
+    /* Responsive */
+    @media (max-width: 960px) {
+      .workspace { flex-direction: column; }
+      aside.sidebar {
+        width: 100%;
+        flex-direction: row;
+        border-right: none;
+        border-bottom: 1px solid var(--border);
+        padding: 8px;
+        overflow-x: auto;
+      }
+      .nav-group { flex-direction: row; }
+      .nav-label { display: none; }
+      aside.inspector { width: 100%; max-height: 46vh; border-left: none; border-top: 1px solid var(--border); }
+    }
+  </style>
+</head>
+<body>
+
+  <!-- Login Card -->
+  <div id="authScreen">
+    <div class="auth-card">
+      <h1>Bingo AI</h1>
+      <p>Enter your secret <code>OWNER_API_TOKEN</code> once to unlock your personal second-brain dashboard.</p>
+      <div class="field" style="margin-bottom:14px;">
+        <label>Owner Token</label>
+        <input id="tokenInput" type="password" class="input" placeholder="Paste OWNER_API_TOKEN" />
+      </div>
+      <button class="btn btn-primary" style="width:100%;padding:10px;" onclick="login()">Open Dashboard</button>
+      <p id="authError" style="color:var(--danger);margin-top:10px;margin-bottom:0;font-size:13px;"></p>
+    </div>
+  </div>
+
+  <!-- Main Dashboard -->
+  <div id="appShell">
+    <header class="topbar">
+      <div class="brand">
+        <h1>Bingo</h1>
+        <span id="statusText">Connected</span>
+      </div>
+      <div class="top-actions">
+        <input id="searchInput" class="search-box" placeholder="Filter items..." oninput="renderList()" />
+        <button class="btn btn-primary" onclick="openNewModal()">+ New</button>
+        <button id="viewToggleBtn" class="btn btn-neural" onclick="toggleView()">3D Mind Map</button>
+        <button class="btn" onclick="logout()">Sign out</button>
+      </div>
+    </header>
+
+    <div class="workspace">
+      <!-- Left Sidebar (Conventional View) -->
+      <aside class="sidebar" id="sidebarPane">
+        <div>
+          <div class="nav-label">Workspace</div>
+          <div class="nav-group" id="primaryNav"></div>
+        </div>
+        <div>
+          <div class="nav-label">Archive &amp; Rules</div>
+          <div class="nav-group" id="secondaryNav"></div>
+        </div>
+      </aside>
+
+      <!-- Center List Pane (Conventional View) -->
+      <main class="list-pane" id="listPane">
+        <div class="pane-header">
+          <div>
+            <h2 id="catTitle">Today</h2>
+            <div class="subtitle" id="catSubtitle"></div>
+          </div>
+        </div>
+        <div class="item-list" id="itemList"></div>
+      </main>
+
+      <!-- 3D Orange-Neon Neural Mind Map Pane -->
+      <div id="neuralPane">
+        <div class="neural-overlay" id="neuralFilters"></div>
+        <div id="graphContainer"></div>
+        <div class="neural-hint">Drag to rotate · Scroll to zoom · Click any glowing node to inspect &amp; edit</div>
+      </div>
+
+      <!-- Shared Right-Hand Inspector / Editor -->
+      <aside class="inspector" id="inspectorPane">
+        <div class="inspector-empty">Select any item or 3D node to inspect, edit tags, change connections, or mark done.</div>
+      </aside>
+    </div>
+  </div>
+
+  <!-- New Item Modal -->
+  <div class="modal-backdrop" id="newModal">
+    <div class="modal-card">
+      <h3>Add to Bingo</h3>
+      <div class="row-2">
+        <div class="field">
+          <label>Type</label>
+          <select id="newKind" class="select" onchange="toggleNewFields()">
+            <option value="task">Task</option>
+            <option value="deadline">Deadline</option>
+            <option value="goal">Goal</option>
+            <option value="research">Research</option>
+            <option value="dump">Dump (Idea)</option>
+            <option value="rule">Personal Rule</option>
+            <option value="fact">Personal Fact</option>
+            <option value="person">Person</option>
+          </select>
+        </div>
+        <div class="field" id="newPriorityWrap">
+          <label>Priority</label>
+          <select id="newPriority" class="select">
+            <option value="primary">Primary (Today)</option>
+            <option value="secondary" selected>Secondary</option>
+          </select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Title</label>
+        <input id="newTitle" class="input" placeholder="e.g. Update resume or Submit DBMS report" />
+      </div>
+      <div class="field" id="newGoalWrap">
+        <label>Goal or Everyday</label>
+        <select id="newGoal" class="select"></select>
+      </div>
+      <div class="field" id="newDueWrap" style="display:none;">
+        <label>Due Date &amp; Time (IST)</label>
+        <input id="newDue" class="input" placeholder="YYYY-MM-DD HH:MM or tomorrow" />
+      </div>
+      <div class="field">
+        <label>Details / Summary</label>
+        <textarea id="newSummary" class="textarea" placeholder="Optional details..."></textarea>
+      </div>
+      <div style="display:flex;gap:8px;justify-content:flex-end;">
+        <button class="btn" onclick="closeNewModal()">Cancel</button>
+        <button class="btn btn-primary" onclick="createItem()">Add Item</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+let DATA = { items: [], links: [], wins: [], history: [], base_layer: [] };
+let CURRENT_CAT = 'today';
+let SELECTED_ID = null;
+let VIEW_MODE = 'conventional'; // 'conventional' | 'neural'
+let GRAPH = null;
+let NEURAL_FILTER = 'all';
+
+const PRIMARY_CATS = [
+  { id: 'today', label: 'Today' },
+  { id: 'tasks', label: 'Tasks' },
+  { id: 'goals', label: 'Goals' },
+  { id: 'deadlines', label: 'Deadlines' },
+  { id: 'research', label: 'Research' },
+  { id: 'dump', label: 'Dump' },
+];
+const SECONDARY_CATS = [
+  { id: 'wins', label: 'Wins' },
+  { id: 'history', label: 'History' },
+  { id: 'base', label: 'Base Layer' },
+];
+
+function getToken() { return localStorage.getItem('bingo_owner_token') || ''; }
+
+async function api(path, opts = {}) {
+  const res = await fetch(path, {
+    ...opts,
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer ' + getToken(),
+      ...(opts.headers || {}),
+    },
+  });
+  if (res.status === 401) {
+    logout();
+    throw new Error('Unauthorized');
+  }
+  return res.json();
+}
+
+async function login() {
+  const val = document.getElementById('tokenInput').value.trim();
+  if (!val) return;
+  localStorage.setItem('bingo_owner_token', val);
+  try {
+    await refreshData();
+    document.getElementById('authScreen').style.display = 'none';
+    document.getElementById('appShell').style.display = 'flex';
+  } catch {
+    document.getElementById('authError').textContent = 'Invalid token. Please check OWNER_API_TOKEN in .env.';
+  }
+}
+
+function logout() {
+  localStorage.removeItem('bingo_owner_token');
+  document.getElementById('appShell').style.display = 'none';
+  document.getElementById('authScreen').style.display = 'flex';
+}
+
+async function refreshData() {
+  DATA = await api('/api/dashboard/data');
+  renderNav();
+  renderList();
+  if (SELECTED_ID) {
+    const stillExists = DATA.items.find(i => i.id === SELECTED_ID);
+    if (stillExists) renderInspector(stillExists);
+    else { SELECTED_ID = null; renderEmptyInspector(); }
+  }
+  if (VIEW_MODE === 'neural') renderNeuralGraph();
+}
+
+function filterItems(cat) {
+  const q = (document.getElementById('searchInput').value || '').toLowerCase();
+  const matchQ = (it) => !q || (it.title + ' ' + it.summary + ' ' + (it.goal_title || '')).toLowerCase().includes(q);
+
+  if (cat === 'today') {
+    return DATA.items.filter(i =>
+      ((i.kind === 'task' && i.priority === 'primary') ||
+       (i.kind === 'deadline' && (i.is_due_today || i.deadline_status === 'missed'))) && matchQ(i)
+    );
+  }
+  if (cat === 'tasks') return DATA.items.filter(i => i.kind === 'task' && matchQ(i));
+  if (cat === 'goals') return DATA.items.filter(i => i.kind === 'goal' && matchQ(i));
+  if (cat === 'deadlines') return DATA.items.filter(i => i.kind === 'deadline' && matchQ(i));
+  if (cat === 'research') return DATA.items.filter(i => (i.department === 'research' || (i.labels || []).includes('research')) && matchQ(i));
+  if (cat === 'dump') return DATA.items.filter(i => (i.department === 'dump' || (i.labels || []).includes('dump')) && matchQ(i));
+  return [];
+}
+
+function renderNav() {
+  const buildBtn = (c, count) => `
+    <button class="nav-btn ${CURRENT_CAT === c.id ? 'active' : ''}" onclick="selectCat('${c.id}')">
+      <span>${c.label}</span>
+      <span class="nav-count">${count}</span>
+    </button>`;
+  document.getElementById('primaryNav').innerHTML = PRIMARY_CATS.map(c => buildBtn(c, filterItems(c.id).length)).join('');
+  document.getElementById('secondaryNav').innerHTML = [
+    buildBtn({ id: 'wins', label: 'Wins' }, DATA.wins.length),
+    buildBtn({ id: 'history', label: 'History' }, DATA.history.length),
+    buildBtn({ id: 'base', label: 'Base Layer' }, DATA.base_layer.length),
+  ].join('');
+}
+
+function selectCat(cat) {
+  CURRENT_CAT = cat;
+  renderNav();
+  renderList();
+}
+
+function renderList() {
+  const listEl = document.getElementById('itemList');
+  const titleMap = {
+    today: ['Today', 'All primary tasks + deadlines due today'],
+    tasks: ['Tasks', 'All open tasks (Goal-tagged or Everyday)'],
+    goals: ['Goals', 'Active ongoing goals'],
+    deadlines: ['Deadlines', 'Due today, upcoming, and missed'],
+    research: ['Research', 'Saved findings and sources'],
+    dump: ['Dump', 'Raw ideas and 3-day cyclic thoughts'],
+    wins: ['Completed Wins', 'Everything you checked off'],
+    history: ['Archived History', '1-line recall for 60-day dormant items'],
+    base: ['Base Layer', 'Personal rules, facts, and people'],
+  };
+  const [h, sub] = titleMap[CURRENT_CAT] || [CURRENT_CAT, ''];
+  document.getElementById('catTitle').textContent = h;
+  document.getElementById('catSubtitle').textContent = sub;
+
+  if (CURRENT_CAT === 'wins') {
+    listEl.innerHTML = DATA.wins.length
+      ? DATA.wins.map(w => `<div class="item-row"><div><div class="item-title">${esc(w.win_text)}</div><div class="item-sub">${w.completed_at}</div></div><span class="pill pill-goal">${esc(w.kind)}</span></div>`).join('')
+      : `<div class="inspector-empty">No completed wins yet.</div>`;
+    return;
+  }
+  if (CURRENT_CAT === 'history') {
+    listEl.innerHTML = DATA.history.length
+      ? DATA.history.map(h => `<div class="item-row"><div><div class="item-title">${esc(h.summary_line)}</div><div class="item-sub">${h.archived_at}</div></div><span class="pill pill-secondary">${esc(h.kind)}</span></div>`).join('')
+      : `<div class="inspector-empty">No archived history yet.</div>`;
+    return;
+  }
+  if (CURRENT_CAT === 'base') {
+    listEl.innerHTML = DATA.base_layer.length
+      ? DATA.base_layer.map(b => `<div class="item-row"><div><div class="item-title">${esc(b.key)}</div><div class="item-sub">${esc(b.value)}</div></div><button class="btn btn-danger" onclick="deleteBase('${b.id}')">Remove</button></div>`).join('')
+      : `<div class="inspector-empty">No rules, facts, or people saved yet.</div>`;
+    return;
+  }
+
+  const rows = filterItems(CURRENT_CAT);
+  if (!rows.length) {
+    listEl.innerHTML = `<div class="inspector-empty">Nothing here yet. Click <strong>+ New</strong> to add one.</div>`;
+    return;
+  }
+
+  listEl.innerHTML = rows.map(it => {
+    const pills = [];
+    if (it.kind === 'task') {
+      pills.push(`<span class="pill pill-goal">${esc(it.goal_title || 'everyday')}</span>`);
+      pills.push(`<span class="pill ${it.priority === 'primary' ? 'pill-primary' : 'pill-secondary'}">${it.priority}</span>`);
+    } else if (it.kind === 'deadline') {
+      pills.push(`<span class="pill ${it.deadline_status === 'missed' ? 'pill-missed' : 'pill-honey'}">${it.deadline_status === 'missed' ? 'Missed · ' : ''}${esc(it.due_at || '')}</span>`);
+    } else if (it.state === 'dormant') {
+      pills.push(`<span class="pill pill-secondary">dormant</span>`);
+    } else {
+      (it.labels || [it.department]).slice(0, 2).forEach(l => pills.push(`<span class="pill pill-honey">${esc(l)}</span>`));
+    }
+    return `
+      <div class="item-row ${SELECTED_ID === it.id ? 'selected' : ''}" onclick="selectItem('${it.id}')">
+        <div>
+          <div class="item-title">${esc(it.title)}</div>
+          ${it.summary && it.summary !== it.title ? `<div class="item-sub">${esc(it.summary.slice(0, 90))}</div>` : ''}
+        </div>
+        <div class="pills">${pills.join('')}</div>
+      </div>`;
+  }).join('');
+}
+
+function selectItem(id) {
+  SELECTED_ID = id;
+  renderList();
+  const it = DATA.items.find(x => x.id === id);
+  if (it) renderInspector(it);
+}
+
+function renderEmptyInspector() {
+  document.getElementById('inspectorPane').innerHTML =
+    `<div class="inspector-empty">Select any item or 3D node to inspect, edit tags, change connections, or mark done.</div>`;
+}
+
+function renderInspector(it) {
+  const goals = DATA.items.filter(x => x.kind === 'goal');
+  const others = DATA.items.filter(x => x.id !== it.id);
+  const itemLinks = DATA.links.filter(l => l.from_item_id === it.id || l.to_item_id === it.id);
+  const itemMap = Object.fromEntries(DATA.items.map(x => [x.id, x]));
+
+  const goalOptions = [`<option value="everyday" ${!it.goal_id ? 'selected' : ''}>everyday</option>`]
+    .concat(goals.map(g => `<option value="${esc(g.id)}" ${it.goal_id === g.id ? 'selected' : ''}>${esc(g.title)}</option>`)).join('');
+
+  const linkTargets = others.map(o => `<option value="${o.id}">${esc(o.title)} (${o.kind})</option>`).join('');
+
+  document.getElementById('inspectorPane').innerHTML = `
+    <div style="display:flex;justify-content:space-between;align-items:center;">
+      <span class="pill pill-honey">${esc(it.department)} · ${esc(it.kind)}</span>
+      <span style="font-size:11.5px;color:var(--muted);">Updated ${it.last_touched_at}</span>
+    </div>
+
+    <div class="field">
+      <label>Title</label>
+      <input id="edTitle" class="input" value="${esc(it.title)}" />
+    </div>
+
+    <div class="field">
+      <label>Summary</label>
+      <textarea id="edSummary" class="textarea" style="min-height:56px;">${esc(it.summary || '')}</textarea>
+    </div>
+
+    <div class="field">
+      <label>Full Details / Notes</label>
+      <textarea id="edContent" class="textarea">${esc(it.content || '')}</textarea>
+    </div>
+
+    ${it.kind === 'task' ? `
+      <div class="row-2">
+        <div class="field">
+          <label>Priority</label>
+          <select id="edPriority" class="select">
+            <option value="primary" ${it.priority === 'primary' ? 'selected' : ''}>Primary (Today)</option>
+            <option value="secondary" ${it.priority === 'secondary' ? 'selected' : ''}>Secondary</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Goal / Bucket</label>
+          <select id="edGoalTag" class="select">${goalOptions}</select>
+        </div>
+      </div>
+      <div class="field">
+        <label>Tiny 2-Min First Step</label>
+        <input id="edTiny" class="input" value="${esc(it.tiny_first_step || '')}" />
+      </div>
+      ${it.sub_steps && it.sub_steps.length ? `
+        <div class="field">
+          <label>Sub-Steps (${it.sub_steps.length})</label>
+          <div style="font-size:12.5px;color:var(--muted);line-height:1.5;background:var(--bg);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">
+            ${it.sub_steps.map((s, idx) => `${idx + 1}. ${esc(s)}`).join('<br>')}
+          </div>
+        </div>` : ''}
+    ` : ''}
+
+    ${it.kind === 'deadline' ? `
+      <div class="row-2">
+        <div class="field">
+          <label>Due Date (IST)</label>
+          <input id="edDue" class="input" value="${esc(it.due_at || '')}" placeholder="YYYY-MM-DD HH:MM" />
+        </div>
+        <div class="field">
+          <label>Importance</label>
+          <select id="edImp" class="select">
+            ${['low','normal','high','critical'].map(v => `<option value="${v}" ${it.importance === v ? 'selected' : ''}>${v}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+    ` : ''}
+
+    ${(it.department === 'dump' || it.department === 'research') ? `
+      <div class="row-2">
+        <div class="field">
+          <label>State</label>
+          <select id="edState" class="select">
+            <option value="active" ${it.state === 'active' ? 'selected' : ''}>Active (3-day cycle)</option>
+            <option value="dormant" ${it.state === 'dormant' ? 'selected' : ''}>Dormant (sleeping)</option>
+          </select>
+        </div>
+        <div class="field">
+          <label>Labels (comma)</label>
+          <input id="edLabels" class="input" value="${esc((it.labels || []).join(', '))}" />
+        </div>
+      </div>
+    ` : ''}
+
+    <div class="field">
+      <label>Connections</label>
+      <div class="conn-list">
+        ${it.goal_id && itemMap[it.goal_id] ? `<div class="conn-chip"><span onclick="selectItem('${it.goal_id}')">Goal: ${esc(itemMap[it.goal_id].title)}</span></div>` : ''}
+        ${itemLinks.map(l => {
+          const otherId = l.from_item_id === it.id ? l.to_item_id : l.from_item_id;
+          const other = itemMap[otherId];
+          if (!other) return '';
+          return `<div class="conn-chip"><span onclick="selectItem('${other.id}')">${esc(other.title)} <em style="color:var(--muted);font-weight:400;">(${esc(l.reason)})</em></span><button onclick="removeLink('${l.id}')">×</button></div>`;
+        }).join('')}
+      </div>
+      ${others.length ? `
+        <div style="display:flex;gap:6px;margin-top:4px;">
+          <select id="newLinkTarget" class="select" style="flex:1;">${linkTargets}</select>
+          <button class="btn" onclick="addLink('${it.id}')">Connect</button>
+        </div>` : ''}
+    </div>
+
+    <div class="inspector-actions">
+      <button class="btn btn-primary" onclick="saveItem('${it.id}', '${it.kind}', '${it.department}')">Save</button>
+      <button class="btn btn-sage" onclick="completeItem('${it.id}')">✓ Done</button>
+      <button class="btn btn-danger" onclick="dropItem('${it.id}')">Drop</button>
+    </div>
+  `;
+}
+
+async function saveItem(id, kind, dept) {
+  const payload = {
+    title: document.getElementById('edTitle').value,
+    summary: document.getElementById('edSummary').value,
+    content: document.getElementById('edContent').value,
+  };
+  if (kind === 'task') {
+    payload.priority = document.getElementById('edPriority').value;
+    payload.goal_tag = document.getElementById('edGoalTag').value;
+    payload.tiny_first_step = document.getElementById('edTiny').value;
+  } else if (kind === 'deadline') {
+    payload.due_at = document.getElementById('edDue').value;
+    payload.importance = document.getElementById('edImp').value;
+  }
+  if (dept === 'dump' || dept === 'research') {
+    payload.state = document.getElementById('edState').value;
+    payload.labels = document.getElementById('edLabels').value.split(',').map(s => s.trim()).filter(Boolean);
+  }
+  await api(`/api/dashboard/items/${id}`, { method: 'PATCH', body: JSON.stringify(payload) });
+  await refreshData();
+}
+
+async function completeItem(id) {
+  await api(`/api/dashboard/items/${id}/complete`, { method: 'POST' });
+  SELECTED_ID = null;
+  renderEmptyInspector();
+  await refreshData();
+}
+
+async function dropItem(id) {
+  await api(`/api/dashboard/items/${id}`, { method: 'DELETE' });
+  SELECTED_ID = null;
+  renderEmptyInspector();
+  await refreshData();
+}
+
+async function addLink(fromId) {
+  const toId = document.getElementById('newLinkTarget').value;
+  if (!toId) return;
+  await api('/api/dashboard/links', { method: 'POST', body: JSON.stringify({ from_item_id: fromId, to_item_id: toId, reason: 'connected' }) });
+  await refreshData();
+}
+
+async function removeLink(linkId) {
+  await api(`/api/dashboard/links/${linkId}`, { method: 'DELETE' });
+  await refreshData();
+}
+
+async function deleteBase(factId) {
+  await api(`/api/dashboard/base/${factId}`, { method: 'DELETE' });
+  await refreshData();
+}
+
+/* Modal */
+function openNewModal() {
+  const goals = DATA.items.filter(x => x.kind === 'goal');
+  document.getElementById('newGoal').innerHTML =
+    `<option value="everyday">everyday</option>` +
+    goals.map(g => `<option value="${esc(g.id)}">${esc(g.title)}</option>`).join('');
+  document.getElementById('newModal').style.display = 'flex';
+  toggleNewFields();
+}
+function closeNewModal() { document.getElementById('newModal').style.display = 'none'; }
+function toggleNewFields() {
+  const k = document.getElementById('newKind').value;
+  document.getElementById('newPriorityWrap').style.display = k === 'task' ? 'flex' : 'none';
+  document.getElementById('newGoalWrap').style.display = k === 'task' ? 'flex' : 'none';
+  document.getElementById('newDueWrap').style.display = k === 'deadline' ? 'flex' : 'none';
+}
+async function createItem() {
+  const kind = document.getElementById('newKind').value;
+  const title = document.getElementById('newTitle').value.trim();
+  if (!title) return;
+  await api('/api/dashboard/items', {
+    method: 'POST',
+    body: JSON.stringify({
+      kind,
+      title,
+      priority: document.getElementById('newPriority').value,
+      goal_tag: document.getElementById('newGoal').value,
+      due_at: document.getElementById('newDue').value,
+      summary: document.getElementById('newSummary').value,
+    }),
+  });
+  document.getElementById('newTitle').value = '';
+  document.getElementById('newSummary').value = '';
+  closeNewModal();
+  await refreshData();
+}
+
+/* View Toggle & 3D Orange-Neon Neural Mind Map */
+function toggleView() {
+  VIEW_MODE = VIEW_MODE === 'conventional' ? 'neural' : 'conventional';
+  const btn = document.getElementById('viewToggleBtn');
+  const isNeural = VIEW_MODE === 'neural';
+  btn.classList.toggle('active', isNeural);
+  btn.textContent = isNeural ? '← Back to Board' : '3D Mind Map';
+  document.getElementById('sidebarPane').style.display = isNeural ? 'none' : 'flex';
+  document.getElementById('listPane').style.display = isNeural ? 'none' : 'block';
+  document.getElementById('neuralPane').style.display = isNeural ? 'block' : 'none';
+  if (isNeural) renderNeuralGraph();
+}
+
+function renderNeuralGraph() {
+  const filterTabs = [
+    { id: 'all', label: 'All Nodes' },
+    ...PRIMARY_CATS,
+  ];
+  document.getElementById('neuralFilters').innerHTML = filterTabs.map(f =>
+    `<button class="neural-pill ${NEURAL_FILTER === f.id ? 'active' : ''}" onclick="setNeuralFilter('${f.id}')">${f.label}</button>`
+  ).join('');
+
+  const visibleItems = NEURAL_FILTER === 'all' ? DATA.items : filterItems(NEURAL_FILTER);
+  const visibleIds = new Set(visibleItems.map(i => i.id));
+
+  const colorByType = (it) => {
+    if (it.kind === 'goal') return '#FF6B1A';
+    if (it.kind === 'deadline') return it.deadline_status === 'missed' ? '#FF3B30' : '#FF9F43';
+    if (it.kind === 'task') return it.priority === 'primary' ? '#FFB86C' : '#D97736';
+    if (it.department === 'research') return '#FF8533';
+    return '#B8652B';
+  };
+  const sizeByType = (it) => (it.kind === 'goal' ? 9 : it.kind === 'deadline' ? 7 : it.priority === 'primary' ? 6 : 4);
+
+  const nodes = visibleItems.map(it => ({
+    id: it.id,
+    name: it.title,
+    val: sizeByType(it),
+    color: colorByType(it),
+    raw: it,
+  }));
+
+  const links = [];
+  visibleItems.forEach(it => {
+    if (it.goal_id && visibleIds.has(it.goal_id)) {
+      links.push({ source: it.id, target: it.goal_id });
+    }
+    if (it.deadline_id && visibleIds.has(it.deadline_id)) {
+      links.push({ source: it.id, target: it.deadline_id });
+    }
+  });
+  DATA.links.forEach(l => {
+    if (visibleIds.has(l.from_item_id) && visibleIds.has(l.to_item_id)) {
+      links.push({ source: l.from_item_id, target: l.to_item_id });
+    }
+  });
+
+  const container = document.getElementById('graphContainer');
+  if (!GRAPH) {
+    GRAPH = ForceGraph3D()(container)
+      .backgroundColor('#07080D')
+      .nodeLabel(n => `${n.name} (${n.raw.kind})`)
+      .nodeColor(n => n.color)
+      .nodeVal(n => n.val)
+      .nodeOpacity(0.95)
+      .linkColor(() => 'rgba(255, 120, 40, 0.35)')
+      .linkWidth(1.4)
+      .linkDirectionalParticles(2)
+      .linkDirectionalParticleSpeed(0.006)
+      .linkDirectionalParticleWidth(2.2)
+      .linkDirectionalParticleColor(() => '#FF9F43')
+      .onNodeClick(node => {
+        SELECTED_ID = node.id;
+        renderInspector(node.raw);
+        const dist = 85;
+        const ratio = 1 + dist / Math.hypot(node.x || 1, node.y || 1, node.z || 1);
+        GRAPH.cameraPosition(
+          { x: (node.x || 0) * ratio, y: (node.y || 0) * ratio, z: (node.z || 0) * ratio },
+          node,
+          800
+        );
+      });
+  }
+  GRAPH.width(container.clientWidth).height(container.clientHeight).graphData({ nodes, links });
+}
+
+function setNeuralFilter(f) {
+  NEURAL_FILTER = f;
+  renderNeuralGraph();
+}
+
+function esc(s) {
+  return String(s || '').replace(/[&<>"']/g, c => ({ '&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;' }[c]));
+}
+
+window.addEventListener('resize', () => {
+  if (GRAPH && VIEW_MODE === 'neural') {
+    const c = document.getElementById('graphContainer');
+    GRAPH.width(c.clientWidth).height(c.clientHeight);
+  }
+});
+
+(async function init() {
+  if (getToken()) {
+    try {
+      await refreshData();
+      document.getElementById('authScreen').style.display = 'none';
+      document.getElementById('appShell').style.display = 'flex';
+      return;
+    } catch {}
+  }
+})();
+</script>
+</body>
+</html>

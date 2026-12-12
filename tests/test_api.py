@@ -560,3 +560,41 @@ def test_telegram_webhook_owner_only(monkeypatch):
             assert sent_msgs == [("99999", "Saved to Bingo!")]
 
     asyncio.run(run())
+
+
+def test_dashboard_auth_and_page(monkeypatch):
+    from app import dashboard_service
+
+    async def run():
+        items_store = {}
+        inbox_store = []
+        test_settings = Settings(
+            database_url="",
+            owner_api_token="test-secret-token",
+            owner_user_id="owner",
+        )
+        monkeypatch.setattr(app_main, "get_settings", lambda: test_settings)
+        monkeypatch.setattr(dashboard_service, "get_settings", lambda: test_settings)
+        monkeypatch.setattr(
+            dashboard_service,
+            "get_full_dashboard_data",
+            lambda: {"items": [], "links": [], "wins": [], "history": [], "base_layer": []},
+        )
+
+        transport = httpx.ASGITransport(app=app_main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_html = await client.get("/dashboard")
+            assert r_html.status_code == 200
+            assert "Bingo" in r_html.text
+
+            r_noauth = await client.get("/api/dashboard/data")
+            assert r_noauth.status_code == 401
+
+            r_ok = await client.get(
+                "/api/dashboard/data",
+                headers={"Authorization": "Bearer test-secret-token"},
+            )
+            assert r_ok.status_code == 200
+            assert set(r_ok.json().keys()) == {"items", "links", "wins", "history", "base_layer"}
+
+    asyncio.run(run())

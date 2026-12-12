@@ -2,9 +2,10 @@
 
 import secrets
 from contextlib import asynccontextmanager
+from pathlib import Path
 from uuid import UUID
-from fastapi import Depends, FastAPI, HTTPException, Request, Security, status
-from fastapi.responses import JSONResponse
+from fastapi import Body, Depends, FastAPI, HTTPException, Request, Security, status
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from psycopg.types.json import Jsonb
 
@@ -248,6 +249,109 @@ def telegram_webhook(payload: dict, request: Request) -> dict:
     trigger_background_process(inbox_id)
     get_sender().send(chat_id, "Saved to Bingo!")
     return {"status": "saved", "inbox_id": str(inbox_id)}
+
+
+DASHBOARD_HTML_PATH = Path(__file__).parent / "static" / "dashboard.html"
+
+
+@app.get("/dashboard", response_class=HTMLResponse)
+def dashboard_page() -> HTMLResponse:
+    """Serve the Bingo AI direct dashboard (data fetched via authenticated API)."""
+    if not DASHBOARD_HTML_PATH.exists():
+        raise HTTPException(status_code=404, detail="Dashboard not built yet.")
+    return HTMLResponse(DASHBOARD_HTML_PATH.read_text(encoding="utf-8"))
+
+
+@app.get("/api/dashboard/data")
+def dashboard_data(_: str = Depends(require_owner)) -> dict:
+    """Return full system data for both Conventional and 3D Mind Map views."""
+    from app.dashboard_service import get_full_dashboard_data
+
+    return get_full_dashboard_data()
+
+
+@app.post("/api/dashboard/items")
+def dashboard_create_item(
+    payload: dict = Body(...),
+    _: str = Depends(require_owner),
+) -> dict:
+    """Create a task, deadline, goal, research, dump, or base item."""
+    from app.dashboard_service import create_dashboard_item
+
+    return create_dashboard_item(payload)
+
+
+@app.patch("/api/dashboard/items/{item_id}")
+def dashboard_update_item(
+    item_id: UUID,
+    payload: dict = Body(...),
+    _: str = Depends(require_owner),
+) -> dict:
+    """Edit fields, tags, priority, due date, state, or sub-steps."""
+    from app.dashboard_service import update_dashboard_item
+
+    return update_dashboard_item(item_id, payload)
+
+
+@app.post("/api/dashboard/items/{item_id}/complete")
+def dashboard_complete_item(
+    item_id: UUID,
+    _: str = Depends(require_owner),
+) -> dict:
+    """Complete a task, deadline, or goal (logs 1-line win)."""
+    from app.planning_service import execute_plan_action
+
+    return execute_plan_action(action="complete", item_id=str(item_id))
+
+
+@app.delete("/api/dashboard/items/{item_id}")
+def dashboard_delete_item(
+    item_id: UUID,
+    _: str = Depends(require_owner),
+) -> dict:
+    """Drop/delete an item from the dashboard."""
+    from app.planning_service import execute_plan_action
+
+    return execute_plan_action(action="drop", item_id=str(item_id))
+
+
+@app.post("/api/dashboard/links")
+def dashboard_add_link(
+    payload: dict = Body(...),
+    _: str = Depends(require_owner),
+) -> dict:
+    """Link two items together."""
+    from app.dashboard_service import add_item_link
+
+    return add_item_link(
+        UUID(payload["from_item_id"]),
+        UUID(payload["to_item_id"]),
+        payload.get("reason", "relates_to"),
+    )
+
+
+@app.delete("/api/dashboard/links/{link_id}")
+def dashboard_delete_link(
+    link_id: UUID,
+    _: str = Depends(require_owner),
+) -> dict:
+    """Remove an item link."""
+    from app.dashboard_service import delete_item_link
+
+    return delete_item_link(link_id)
+
+
+@app.delete("/api/dashboard/base/{fact_id}")
+def dashboard_delete_base_fact(
+    fact_id: UUID,
+    user_id: str = Depends(require_owner),
+) -> dict:
+    """Delete a rule/fact/person from base_layer."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute("DELETE FROM base_layer WHERE id = %s AND user_id = %s", (fact_id, user_id))
+        conn.commit()
+    return {"status": "deleted"}
 
 
 # Mount MCP StreamableHTTP app at root (exposes /mcp without trailing-slash redirect)

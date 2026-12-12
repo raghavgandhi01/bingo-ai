@@ -39,6 +39,8 @@
 - `app/backup_service.py` — Google Drive full database JSON export, upload, download, and snapshot integrity verification.
 - `app/notifier.py` — Swappable `MessageSender` interface + `TelegramSender` with retries and failure logging.
 - `app/scheduler_service.py` — 5-minute proactive scheduler (3x/day briefs, 6h low-Today check, deadline ladder, missed-deadline flags, custom pings, 3-day Dump/Research cycle).
+- `app/dashboard_service.py` — Direct dashboard data & edit service (full items, links, wins, history, base_layer).
+- `app/static/dashboard.html` — Buttermilk 3-pane primary dashboard + 1-click 3D orange-neon neural mind map (`3d-force-graph`).
 - `.github/workflows/nightly.yml` — GitHub Actions nightly schedule (`02:30 IST`) calling `/cron/nightly` and `/cron/backup`.
 - `.github/workflows/tick.yml` — GitHub Actions 5-minute schedule calling `/cron/tick`.
 - `app/worker.py` — Background inbox processor (also creates structured task/deadline/goal rows & base facts), duplicate proposal detector, and 30-minute idle session closer.
@@ -187,6 +189,7 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 ## 10. Test results
 
 - **2026-12-12 (Phase 4 unit tests, `pytest -v`):** 7/7 passed in 1.01s (auth refusal, REST item save/read, MCP 6-tool list + OAuth PKCE + `manage_plan`, invalid Groq fallback, IST date parser, deterministic split fallback).
+- **2026-12-12 (Phase 8.4 Dashboard tests):** 12/12 unit tests passed (`GET /dashboard` HTML shell, `401` without token on `/api/dashboard/data`, `200` with token).
 - **2026-12-12 (Phase 6 unit & live Telegram tests):** 11/11 unit tests passed (including deadline ladder `7d/3d/1d/morning/1h` and owner-only Telegram webhook). Live Telegram `sendMessage` delivered to owner's chat ID.
 - **2026-12-11 (Live Neon + Render integration test):**
   - `GET /health` without token: `401` (0.67s)
