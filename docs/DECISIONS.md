@@ -62,3 +62,11 @@ Every design or scope decision is recorded here with date, what was decided, why
   3. Kept nightly Google Drive full database backup + restore test, automatic log pruning, and 70% of 1 GB storage alert.
 - **Why:** A dedicated delete tool (`forget`) risks triggering Gemini permission popups; `manage_plan` already supports `drop`/`dormant`, and shrinking 60-day dormant items to 1-line `history` keeps Neon well below 70% of 1 GB for years.
 - **Approved by:** Owner
+
+## 2026-12-12 — Skip Phase 7 Compression & Phase 8.1 Failure Drills (Version 1 Complete)
+- **What:**
+  1. Skipped separate Phase 7 per-item Drive compression (keeping Phase 5's nightly full-DB Google Drive backup + `completed_wins` + 60-day `dormant` -> 1-line `history` shrink, since Neon is at ~0.93% of 1 GB).
+  2. Skipped Phase 8.1 failure drills per owner preference.
+  3. Completed `OWNER_GUIDE.md` and final `BIBLE.md` review. Simple web dashboard deferred to discuss next.
+- **Why:** Owner confirmed 1-line `history` + nightly Drive backups already solve storage and safety cleanly without risking Groq compression dropping details.
+- **Approved by:** Owner

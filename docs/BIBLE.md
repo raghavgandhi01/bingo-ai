@@ -6,19 +6,17 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 6 — Complete; Ready for Phase 7/8 — Compression (if needed) & Polish/Proof
-- **Current Step:** Phase 6.9 Complete (Telegram bot, swappable sender, 5-min scheduler, 3x/day brief, 6h low-Today check, deadline ladder, 3-day resurface, reply-to-save webhook).
-- **What works:** All 7 MCP tools, `history` + 60d dormant shrink, Google Drive nightly backup, swappable `TelegramSender` (`app/notifier.py`), 5-min scheduler (`POST /cron/tick`), owner-only Telegram webhook (`POST /telegram/webhook`), and 11/11 unit tests.
-- **What is broken / missing:** Failure drills, speed checks, and final `OWNER_GUIDE.md` in Phase 8 (plus Phase 7 compression of `dormant` Dump/Research originals to Drive if desired).
+- **Current Phase:** Version 1 Complete (Phases 0–6 + 8 docs complete; Phase 7 compression & 8.1 failure drills skipped per owner)
+- **Current Step:** Ready for owner's final Gemini connector refresh (`full_overview` sync) and optional dashboard discussion.
+- **What works:** All 7 MCP tools (`get_briefing`, `full_overview`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with uniform `readOnlyHint=True, idempotentHint=True`, Groq `openai/gpt-oss-120b` (`reasoning_effort='low'`) background sorting & 2s planning assists, Gemini Embedding 2 (768-dim) meaning search, `history` + 60d dormant shrink, Google Drive nightly backups, Telegram bot + 5-min scheduler, and `OWNER_GUIDE.md`.
+- **What is broken / missing:** Optional web dashboard (to be discussed with owner next).
 
 ---
 
 ## 2. Next step
 
-Start **Phase 7 / 8: Compression & Final Polish**:
-1. Add Drive-original compression for `dormant` Dump/Research items (Phase 7, keeping names/dates/numbers verified).
-2. Run failure drills (Groq/DB/Drive/Telegram outages), speed checks, and finish `OWNER_GUIDE.md` (Phase 8).
-3. Final Remove & Re-add of Bingo in Gemini once all tools are finalized.
+1. Owner does one final **Remove & Re-add** of Bingo in `gemini.google.com/customize/connectors` so Gemini picks up `full_overview`.
+2. Discuss and design the optional simple web dashboard (Phase 8.4) if desired.
 
 ---
 
