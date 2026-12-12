@@ -23,20 +23,18 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
         if vec_str:
             cur.execute(
                 """
-                SELECT i.id, i.department, i.kind, i.title, i.summary, i.content, i.state, i.last_touched_at,
-                       t.tiny_first_step, t.priority AS task_priority,
-                       CASE WHEN i.title ILIKE %s OR i.summary ILIKE %s OR i.content ILIKE %s
+                SELECT id, department, kind, title, summary, state, last_touched_at,
+                       CASE WHEN title ILIKE %s OR summary ILIKE %s OR content ILIKE %s
                             THEN 0.25 ELSE 0.0 END
-                       + COALESCE(1 - (i.embedding <=> %s::vector), 0.0) AS score
-                FROM items i
-                LEFT JOIN tasks t ON t.item_id = i.id
-                WHERE i.user_id = %s
-                  AND i.state = ANY(%s)
+                       + COALESCE(1 - (embedding <=> %s::vector), 0.0) AS score
+                FROM items
+                WHERE user_id = %s
+                  AND state = ANY(%s)
                   AND (
-                    i.title ILIKE %s OR i.summary ILIKE %s OR i.content ILIKE %s
-                    OR (i.embedding IS NOT NULL AND (1 - (i.embedding <=> %s::vector)) >= 0.45)
+                    title ILIKE %s OR summary ILIKE %s OR content ILIKE %s
+                    OR (embedding IS NOT NULL AND (1 - (embedding <=> %s::vector)) >= 0.45)
                   )
-                ORDER BY score DESC, i.last_touched_at DESC
+                ORDER BY score DESC, last_touched_at DESC
                 LIMIT %s
                 """,
                 (
@@ -49,38 +47,30 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
         else:
             cur.execute(
                 """
-                SELECT i.id, i.department, i.kind, i.title, i.summary, i.content, i.state, i.last_touched_at,
-                       t.tiny_first_step, t.priority AS task_priority,
+                SELECT id, department, kind, title, summary, state, last_touched_at,
                        1.0 AS score
-                FROM items i
-                LEFT JOIN tasks t ON t.item_id = i.id
-                WHERE i.user_id = %s
-                  AND i.state = ANY(%s)
-                  AND (i.title ILIKE %s OR i.summary ILIKE %s OR i.content ILIKE %s)
-                ORDER BY i.last_touched_at DESC
+                FROM items
+                WHERE user_id = %s
+                  AND state = ANY(%s)
+                  AND (title ILIKE %s OR summary ILIKE %s OR content ILIKE %s)
+                ORDER BY last_touched_at DESC
                 LIMIT %s
                 """,
                 (settings.owner_user_id, list(states), pattern, pattern, pattern, limit),
             )
-        hits = []
-        for r in cur.fetchall():
-            item = {
+        return [
+            {
                 "id": str(r["id"]),
                 "source": "items",
                 "department": r["department"],
                 "kind": r["kind"],
                 "title": r["title"],
                 "summary": r["summary"],
-                "content": (r["content"] or "")[:500],
                 "state": r["state"],
                 "score": round(float(r["score"]), 3),
             }
-            if r.get("tiny_first_step"):
-                item["tiny_first_step"] = r["tiny_first_step"]
-            if r.get("task_priority"):
-                item["priority"] = r["task_priority"]
-            hits.append(item)
-        return hits
+            for r in cur.fetchall()
+        ]
 
     results: list[dict] = []
     with get_connection() as conn:
