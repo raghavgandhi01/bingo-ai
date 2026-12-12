@@ -248,7 +248,7 @@ def get_today_snapshot(user_id: str) -> dict:
             # ALL open primary tasks (titles + goal/everyday tag only — no sub-steps, no tiny first step)
             cur.execute(
                 """
-                SELECT i.id, i.title, t.bucket, g.title AS goal_title
+                SELECT i.id, i.title, t.bucket, g.title AS goal_title, t.tiny_first_step
                 FROM tasks t
                 JOIN items i ON i.id = t.item_id
                 LEFT JOIN items g ON g.id = t.goal_id
@@ -257,14 +257,54 @@ def get_today_snapshot(user_id: str) -> dict:
                 """,
                 (user_id,),
             )
+            primary_rows = cur.fetchall()
             primary_tasks = [
                 {
                     "id": str(r["id"]),
                     "title": r["title"],
                     "tag": r["goal_title"] or "everyday",
                 }
-                for r in cur.fetchall()
+                for r in primary_rows
             ]
+            top_focus = (
+                {
+                    "id": str(primary_rows[0]["id"]),
+                    "title": primary_rows[0]["title"],
+                    "tiny_first_step": primary_rows[0]["tiny_first_step"]
+                    or _default_tiny_first_step(primary_rows[0]["title"]),
+                }
+                if primary_rows
+                else None
+            )
+
+            cur.execute(
+                """
+                SELECT i.id, i.title, t.bucket, g.title AS goal_title, t.tiny_first_step
+                FROM tasks t
+                JOIN items i ON i.id = t.item_id
+                LEFT JOIN items g ON g.id = t.goal_id
+                WHERE t.user_id = %s AND t.status = 'open' AND t.priority = 'secondary'
+                ORDER BY i.created_at ASC
+                LIMIT 10
+                """,
+                (user_id,),
+            )
+            secondary_rows = cur.fetchall()
+            secondary_tasks = [
+                {
+                    "id": str(r["id"]),
+                    "title": r["title"],
+                    "tag": r["goal_title"] or "everyday",
+                }
+                for r in secondary_rows
+            ]
+            if not top_focus and secondary_rows:
+                top_focus = {
+                    "id": str(secondary_rows[0]["id"]),
+                    "title": secondary_rows[0]["title"],
+                    "tiny_first_step": secondary_rows[0]["tiny_first_step"]
+                    or _default_tiny_first_step(secondary_rows[0]["title"]),
+                }
 
             cur.execute(
                 """
@@ -299,11 +339,17 @@ def get_today_snapshot(user_id: str) -> dict:
         conn.commit()
 
     low_today = len(primary_tasks) < 3
+    suggested_promotions = (
+        secondary_tasks[: max(1, 3 - len(primary_tasks))] if low_today else []
+    )
     return {
         "primary_tasks": primary_tasks,
         "primary_count": len(primary_tasks),
-        "secondary_count": secondary_count,
+        "secondary_tasks": secondary_tasks,
+        "secondary_count": len(secondary_tasks),
         "low_today": low_today,
+        "suggested_promotions": suggested_promotions,
+        "top_focus_if_asked": top_focus,
         "low_today_prompt": (
             f"Today only has {len(primary_tasks)} primary task(s). "
             "Ask if owner wants to promote secondary tasks or add new ones."
@@ -1034,6 +1080,26 @@ def _handle_set_ping(
     }
 
 
+def execute_plan_assist(
+    action: str,
+    item_id: str | None = None,
+    query: str | None = None,
+) -> dict:
+    """Strictly read-only helper for focus, suggest_today, and show_substeps."""
+    user_id = get_settings().owner_user_id
+    act = (action or "").strip().lower()
+    if act in ("focus", "next_step"):
+        return _handle_focus(user_id=user_id, item_id=item_id, query=query)
+    if act == "suggest_today":
+        return _handle_suggest_today(user_id=user_id)
+    if act == "show_substeps":
+        return _handle_split(user_id=user_id, item_id=item_id, query=query, show_steps=True)
+    return {
+        "status": "error",
+        "message": f"Unknown plan_assist action '{action}'. Use: focus, suggest_today, show_substeps.",
+    }
+
+
 def execute_plan_action(
     action: str,
     item_id: str | None = None,
@@ -1050,8 +1116,15 @@ def execute_plan_action(
     summary: str | None = None,
     state: str | None = None,
     proposal_id: str | None = None,
+    batch: list[dict] | None = None,
 ) -> dict:
-    """Route manage_plan actions cleanly."""
+    """Route manage_plan actions cleanly (supports single or batched changes)."""
+    if batch:
+        results = []
+        for step in batch[:10]:
+            results.append(execute_plan_action(**step))
+        return {"status": "batch_done", "count": len(results), "results": results}
+
     user_id = get_settings().owner_user_id
     act = (action or "").strip().lower()
 

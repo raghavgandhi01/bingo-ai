@@ -36,3 +36,8 @@ Every design or scope decision is recorded here with date, what was decided, why
   8. **Updated `manage_plan` actions:** `add`, `update`, `complete`, `drop`, `split`, `show_substeps`, `focus`, `suggest_today`, `approve_today`, `set_ping`.
 - **Why:** Reduces organizing friction, keeps Today clutter-free yet complete, preserves motivation via a wins log, and keeps storage lean without losing open tasks.
 - **Approved by:** Owner
+
+## 2026-12-12 — Split Read-Only `plan_assist` from `manage_plan` + Single-Call Preloading (Phase 4.4)
+- **What:** Moved read-only actions (`focus`, `suggest_today`, `show_substeps`) out of `manage_plan` into a strictly read-only `plan_assist` tool (`readOnlyHint=True, idempotentHint=True`), kept `manage_plan` for state changes (`add`, `update`, `complete`, `drop`, `split`, `approve_today`, `set_ping`) with `batch` support, preloaded Today/promotions/`focus`/wins into `get_briefing`, and included full content in `search`.
+- **Why:** Reduces Gemini Allow/Deny confirmation loops (both by cleanly separating read-only tools from write tools for Gemini's schema permission checks, and by cutting multi-step tool calls down to 1 call).
+- **Approved by:** Owner (per ROADMAP.md Phase 4.4)

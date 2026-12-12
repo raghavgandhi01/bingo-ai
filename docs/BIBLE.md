@@ -8,7 +8,7 @@
 
 - **Current Phase:** Phase 4 — Built & Verified (Voice check Step 4.4 ready); Next: Phase 5 — Lifecycle and safety copy
 - **Current Step:** Phase 4.1–4.9 Complete (`manage_plan` with 10 actions, Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 3-day Dump/Research cycle, Base Layer).
-- **What works:** 6 MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`), all `primary` tasks in Today, `<3` low-Today prompt, 2-second Groq fast helpers (`reasoning_effort='low'` on `120b`), deterministic fallbacks, plan version snapshots, 1-line Completed Wins, and 7/7 unit tests + full live Neon integration test.
+- **What works:** 7 MCP tools (`get_briefing`, `search`, `plan_assist`, `get_item`, `capture`, `manage_plan`, `log_session`), single-call preloaded briefing, rich search, batched `manage_plan`, clean read/write `ToolAnnotations`, all `primary` tasks in Today, `<3` low-Today prompt, 2-second Groq fast helpers (`reasoning_effort='low'` on `120b`), deterministic fallbacks, plan version snapshots, 1-line Completed Wins, 3-day Dump/Research cycle, and 7/7 unit tests + live Neon test.
 - **What is broken / missing:** Ready for owner's ~20 voice test prompts on `manage_plan` (Step 4.4 — split out `plan_assist` only if needed); `forget` tool and Google Drive backups come in Phase 5; Telegram reminders/6h checks come in Phase 6.
 
 ---
@@ -128,7 +128,8 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 | `capture` | Instantly saves raw input (thoughts, tangents, research findings) to inbox; sorted in background | Automatic (Gemini calls for anything worth keeping) |
 | `search` | Finds items by meaning and exact words (active first, then inactive) | Automatic (Gemini calls before saying "I don't know") |
 | `get_item` | Opens one full item by id; counts as "selected" to reactivate inactive items | Automatic (Gemini calls when using a search result) |
-| `manage_plan` | Single planner tool with `action`: `add`, `update`, `complete`, `drop`, `split`, `show_substeps`, `focus`, `suggest_today`, `approve_today`, `set_ping` | Automatic on planning requests (approving Today asks owner) |
+| `manage_plan` | Write planner tool (`add`, `update`, `complete`, `drop`, `split`, `approve_today`, `set_ping`) + `batch` | Automatic on plan writes (approving Today asks owner) |
+| `plan_assist` | Read-only planning assistant (`focus`, `suggest_today`, `show_substeps`) | Automatic when asking what's next / suggest Today / sub-steps |
 | `log_session` | Saves short chat recap: title, key points, decisions, open items (server writes fallback after 30m idle) | Semi-automatic (on wrap-up or "log this session") |
 | `forget` | Permanent delete from DB (and later Drive) | Manual confirmation required before deleting |
 
@@ -187,7 +188,7 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 
 - Owner's sleep and wake times are not fixed — resolved by setting quiet hours to **None** and daily brief to **3x/day** (all changeable settings).
 - Gemini consumer **Custom apps (MCP)** in India: confirmed working (`gemini.google.com/customize/connectors` uses OAuth 2.0 + PKCE).
-- **Known Gemini UI limitation (2026-12-11):** Gemini web UI sometimes ignores/fails to persist "Always allow" for custom MCP apps and prompts Allow/Deny on tool calls (a known Google platform bug). Adding `readOnlyHint=True` + re-adding the connector minimizes prompts for read-only tools (`get_briefing`, `search`).
+- **Known Gemini UI limitation (2026-12-12):** Consumer Gemini web/Live enforces manual Allow/Deny on mutating MCP tools and sometimes fails to persist "Always allow" due to a known Gemini profile state bug or mixed read/write schemas. Mitigated by: (1) splitting strictly read-only `plan_assist` (`readOnlyHint=True, idempotentHint=True`) from write `manage_plan`, (2) preloading Today/promotions/`focus`/wins into `get_briefing` and full text into `search` so fewer calls fire, (3) adding `batch` to `manage_plan`, and (4) syncing schemas via `gemini.google.com/devmode` + re-adding connector (`myaccount.google.com/linkedapps`).
 
 ---
 

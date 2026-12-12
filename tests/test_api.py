@@ -286,6 +286,7 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                     "search",
                     "get_item",
                     "manage_plan",
+                    "plan_assist",
                     "log_session",
                 }
 
@@ -413,7 +414,7 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                         "id": 7,
                         "method": "tools/call",
                         "params": {
-                            "name": "manage_plan",
+                            "name": "plan_assist",
                             "arguments": {"action": "suggest_today"},
                         },
                     },
