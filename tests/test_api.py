@@ -282,6 +282,7 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                 tool_names = [t["name"] for t in list_resp.json()["result"]["tools"]]
                 assert set(tool_names) == {
                     "get_briefing",
+                    "full_overview",
                     "capture",
                     "search",
                     "get_item",
@@ -420,6 +421,31 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                 )
                 assert plan_resp.status_code == 200
                 assert "primary" in str(plan_resp.json()).lower()
+
+                brief_resp = await client.post(
+                    "/mcp",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json={"jsonrpc": "2.0", "id": 8, "method": "tools/call", "params": {"name": "get_briefing", "arguments": {}}},
+                )
+                assert brief_resp.status_code == 200
+                brief_txt = str(brief_resp.json())
+                assert "today_primary_tasks" in brief_txt
+                assert "active_goals" not in brief_txt
+
+                ov_resp = await client.post(
+                    "/mcp",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json={"jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": {"name": "full_overview", "arguments": {}}},
+                )
+                assert ov_resp.status_code == 200
+                ov_txt = str(ov_resp.json())
+                assert "today" in ov_txt and "goals" in ov_txt and "deadlines" in ov_txt
 
     asyncio.run(run())
 

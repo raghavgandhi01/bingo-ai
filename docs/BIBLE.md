@@ -8,7 +8,7 @@
 
 - **Current Phase:** Phase 4 — Built & Verified (Voice check Step 4.4 ready); Next: Phase 5 — Lifecycle and safety copy
 - **Current Step:** Phase 4.1–4.9 Complete (`manage_plan` with 10 actions, Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 3-day Dump/Research cycle, Base Layer).
-- **What works:** 6 MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`), all `primary` tasks in Today, `<3` low-Today prompt, 2-second Groq fast helpers (`reasoning_effort='low'` on `120b`), deterministic fallbacks, plan version snapshots, 1-line Completed Wins, and 7/7 unit tests + full live Neon integration test.
+- **What works:** 7 MCP tools (`get_briefing` [Today-only], `full_overview` [Today + Goals + Deadlines], `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with uniform read-only/safe annotations, all `primary` tasks in Today, `<3` low-Today prompt, 2-second Groq fast helpers (`reasoning_effort='low'` on `120b`), deterministic fallbacks, plan version snapshots, 1-line Completed Wins, and 7/7 unit tests + full live Neon integration test.
 - **What is broken / missing:** Ready for owner's ~20 voice test prompts on `manage_plan` (Step 4.4 — split out `plan_assist` only if needed); `forget` tool and Google Drive backups come in Phase 5; Telegram reminders/6h checks come in Phase 6.
 
 ---
@@ -35,7 +35,7 @@
 - `app/db.py` — Opens PostgreSQL connections and applies `schema.sql` idempotently.
 - `app/models.py` — Pydantic request/response models (`HealthResponse`, `ItemCreate`, `ItemResponse`).
 - `app/schema.sql` — PostgreSQL + `pgvector` schema (`items`, `inbox`, `links`, `settings`, `job_log`).
-- `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with `ToolAnnotations` and English/Hinglish/Hindi triggers.
+- `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing` [Today-only], `full_overview` [Today + Goals + Deadlines], `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with uniform safe `ToolAnnotations` and English/Hinglish/Hindi triggers.
 - `app/ai_clients.py` — Groq (`openai/gpt-oss-120b`, `reasoning_effort='low'`) classifier, summarizer, and 2-second planning helpers + Gemini Embedding 2 (`gemini-embedding-2`, 768-dim) client.
 - `app/planning_service.py` — Planning & Progress engine (Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 2s Groq fallbacks, Base Layer).
 - `app/worker.py` — Background inbox processor (also creates structured task/deadline/goal rows & base facts), duplicate proposal detector, and 30-minute idle session closer.
@@ -124,7 +124,8 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 
 | Tool | Purpose | Who triggers it |
 |---|---|---|
-| `get_briefing` | Start-of-chat summary: owner's rules, open Deadlines, Goals, Today, relevant items | Automatic (Gemini calls at start of chat) |
+| `get_briefing` | Today-only summary: Today's `primary` tasks + deadlines due today + missed deadlines, rules, wins | Automatic at start of chat / Today questions |
+| `full_overview` | Big-picture view of 3 sections: **Today**, **Goals**, **Deadlines** (no secondary tasks) | Automatic on "full overview" / "show everything" |
 | `capture` | Instantly saves raw input (thoughts, tangents, research findings) to inbox; sorted in background | Automatic (Gemini calls for anything worth keeping) |
 | `search` | Finds items by meaning and exact words (active first, then inactive) | Automatic (Gemini calls before saying "I don't know") |
 | `get_item` | Opens one full item by id; counts as "selected" to reactivate inactive items | Automatic (Gemini calls when using a search result) |

@@ -277,19 +277,27 @@ def get_today_snapshot(user_id: str) -> dict:
                 """,
                 (user_id,),
             )
+            today_ist_date = _now_ist().date()
+            deadlines_due_today = []
+            upcoming_deadlines = []
             open_deadlines = []
             missed_deadlines = []
             for r in cur.fetchall():
+                due_ist = r["due_at"].astimezone(IST)
                 entry = {
                     "id": str(r["id"]),
                     "title": r["title"],
-                    "due_at": r["due_at"].astimezone(IST).strftime("%Y-%m-%d %H:%M IST"),
+                    "due_at": due_ist.strftime("%Y-%m-%d %H:%M IST"),
                     "importance": r["importance"],
                 }
                 if r["status"] == "missed":
                     missed_deadlines.append(entry)
                 else:
                     open_deadlines.append(entry)
+                    if due_ist.date() == today_ist_date:
+                        deadlines_due_today.append(entry)
+                    else:
+                        upcoming_deadlines.append(entry)
 
             cur.execute(
                 "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = %s AND status = 'open' AND priority = 'secondary'",
@@ -310,8 +318,45 @@ def get_today_snapshot(user_id: str) -> dict:
             if low_today
             else None
         ),
+        "deadlines_due_today": deadlines_due_today,
+        "upcoming_deadlines": upcoming_deadlines,
         "open_deadlines": open_deadlines,
         "missed_deadlines": missed_deadlines,
+    }
+
+
+def get_full_overview(user_id: str) -> dict:
+    """Return the 3 distinct big-picture sections: Today, Goals, and Deadlines (no secondary tasks)."""
+    snap = get_today_snapshot(user_id)
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.id, i.title, g.description
+                FROM goals g
+                JOIN items i ON i.id = g.item_id
+                WHERE g.user_id = %s AND g.status = 'active'
+                ORDER BY i.last_touched_at DESC
+                LIMIT 12
+                """,
+                (user_id,),
+            )
+            active_goals = [
+                {"id": str(r["id"]), "title": r["title"], "description": r["description"]}
+                for r in cur.fetchall()
+            ]
+    return {
+        "today": {
+            "primary_tasks": snap["primary_tasks"],
+            "deadlines_due_today": snap["deadlines_due_today"],
+        },
+        "goals": active_goals,
+        "deadlines": {
+            "due_today": snap["deadlines_due_today"],
+            "upcoming": snap["upcoming_deadlines"],
+            "missed": snap["missed_deadlines"],
+        },
+        "low_today_prompt": snap["low_today_prompt"],
     }
 
 

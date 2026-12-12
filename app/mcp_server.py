@@ -11,20 +11,21 @@ from psycopg.types.json import Jsonb
 from app.ai_clients import update_thread_running_summary
 from app.config import get_settings
 from app.db import get_connection
-from app.planning_service import execute_plan_action, get_today_snapshot
+from app.planning_service import execute_plan_action, get_full_overview, get_today_snapshot
 from app.search_service import hybrid_search
 from app.worker import trigger_background_process
 
 STANDING_INSTRUCTIONS = (
     "You are Bingo, the owner's personal Jarvis second brain. "
-    "1) Call get_briefing at the start of every new conversation. "
-    "2) Call manage_plan for tasks, Today's primary list, deadlines, goals, focusing on next step, checking off/moving items, or personal rules/facts. "
-    "3) Call capture for raw ideas, brain dumps, tangents, or web research findings (set label='research'). "
-    "4) Call search before saying 'I don't know' when asked about past memory, wins, or chats. "
-    "5) Whenever you use an item from search in your answer, call get_item on its id first. "
-    "6) Call log_session when the owner says 'log this session' or when a chat wraps up. "
-    "7) Today shows ALL primary task titles cleanly (show tiny first step only on focus/get_item, and sub-steps only when asked). "
-    "8) Keep replies concise and natural (supports English, Hinglish, and Hindi)."
+    "1) Call get_briefing for TODAY ONLY (today's primary tasks + deadlines due today + missed deadlines + rules/wins). Do NOT mix future deadlines or goals into Today unless asked. "
+    "2) Call full_overview when the owner wants the big picture of ALL THREE together: Today, Goals, and Deadlines (keep general/secondary tasks separate unless asked). "
+    "3) Call manage_plan for tasks, Today's primary list, deadlines, goals, focusing on next step, checking off/moving items, or personal rules/facts. "
+    "4) Call capture for raw ideas, brain dumps, tangents, or web research findings (set label='research'). "
+    "5) Call search before saying 'I don't know' when asked about past memory, secondary tasks, wins, or chats. "
+    "6) Whenever you use an item from search in your answer, call get_item on its id first. "
+    "7) Call log_session when the owner says 'log this session' or when a chat wraps up. "
+    "8) Today shows ALL primary task titles cleanly (show tiny first step only on focus/get_item, and sub-steps only when asked). "
+    "9) Keep replies concise and natural (supports English, Hinglish, and Hindi)."
 )
 
 mcp = FastMCP(
@@ -39,15 +40,14 @@ mcp = FastMCP(
 
 @mcp.tool(
     description=(
-        "Call this automatically at the start of every new conversation, or when the owner says: "
-        "'good morning', 'what's on my plate', 'what's due', 'briefing', 'catch me up', 'start my day', "
-        "'daily summary', 'overview', 'what do I have today', 'what's pending', 'plan for today', "
-        "'what did I finish', 'give me an ego boost', 'kya pending hai', 'aaj kya karna hai', 'briefing do', "
-        "'status batao', 'subah ka update', 'aaj ka plan', 'kya chal raha hai', 'kaam kya hai', "
-        "'aaj ki list', 'kya bacha hai', 'update do', 'kitna complete kiya', "
-        "'आज क्या करना है', 'क्या बाकी है', 'मेरा अपडेट'. "
-        "Returns personal rules/facts, Today's primary tasks (clean titles only), deadlines, missed deadlines, "
-        "active goals, 1-2 due Dump/Research items, recent completed wins, and pending duplicates."
+        "Harmless Today-only briefing helper. Call at the start of a chat or whenever the owner asks specifically about TODAY: "
+        "'good morning', 'what's on today', 'today's tasks', 'just today', 'what's due today', 'what's on my plate today', "
+        "'briefing', 'start my day', 'daily brief', 'plan for today', 'what do I have today', 'what did I finish', 'give me an ego boost', "
+        "'aaj kya karna hai', 'aaj ki list', 'aaj ke tasks', 'sirf aaj ka batao', 'briefing do', 'subah ka update', "
+        "'aaj ka plan', 'kya pending hai aaj', 'kitna complete kiya', "
+        "'आज क्या करना है', 'आज की लिस्ट', 'सिर्फ आज का बताओ', 'मेरा अपडेट'. "
+        "Returns ONLY Today (primary tasks + deadlines literally due today + missed deadlines), personal rules/facts, "
+        "1-2 due Dump/Research items, and recent wins—kept strictly separate from Goals, future Deadlines, and secondary tasks."
     ),
     annotations=ToolAnnotations(
         title="Get Briefing",
@@ -58,13 +58,12 @@ mcp = FastMCP(
     ),
 )
 def get_briefing() -> dict:
-    """Return the owner's real start-of-chat briefing."""
+    """Return the owner's Today-focused start-of-chat briefing."""
     settings = get_settings()
     user_id = settings.owner_user_id
     today_info = get_today_snapshot(user_id)
 
     base_facts: list[dict] = []
-    active_goals: list[dict] = []
     resurfaced_items: list[dict] = []
     recent_wins: list[str] = []
     total_wins = 0
@@ -79,22 +78,6 @@ def get_briefing() -> dict:
             )
             base_facts = [
                 {"category": r["category"], "key": r["key"], "value": r["value"]}
-                for r in cur.fetchall()
-            ]
-
-            cur.execute(
-                """
-                SELECT i.id, i.title, g.description
-                FROM goals g
-                JOIN items i ON i.id = g.item_id
-                WHERE g.user_id = %s AND g.status = 'active'
-                ORDER BY i.last_touched_at DESC
-                LIMIT 6
-                """,
-                (user_id,),
-            )
-            active_goals = [
-                {"id": str(r["id"]), "title": r["title"], "description": r["description"]}
                 for r in cur.fetchall()
             ]
 
@@ -186,9 +169,8 @@ def get_briefing() -> dict:
         "brief_schedule": "3 times a day",
         "base_layer": base_facts,
         "today_primary_tasks": today_info["primary_tasks"],
-        "open_deadlines": today_info["open_deadlines"],
+        "deadlines_due_today": today_info["deadlines_due_today"],
         "missed_deadlines": today_info["missed_deadlines"],
-        "active_goals": active_goals,
         "resurfaced_dump_research": resurfaced_items,
         "completed_wins_total": total_wins,
         "recent_wins": recent_wins,
@@ -196,6 +178,31 @@ def get_briefing() -> dict:
         "pending_duplicates": pending_duplicates,
         "suggested_next": " ".join(hints) if hints else "Ready to help with Today or capture thoughts.",
     }
+
+
+@mcp.tool(
+    description=(
+        "Harmless big-picture viewer: call whenever the owner asks to view ALL THREE together (Today, Goals, and Deadlines) "
+        "instead of just Today. Triggers on English/Hinglish/Hindi phrases like: "
+        "'full overview', 'overview', 'big picture', 'show everything', 'today goals and deadlines', 'goals and deadlines', "
+        "'all my goals and deadlines', 'complete picture', 'everything pending', 'show all three', "
+        "'poora overview do', 'sab kuch dikhao', 'today goals aur deadlines batao', 'saare goals aur deadlines', "
+        "'poora plan batao', 'kya chal raha hai overall', 'status batao poora', "
+        "'पूरा ओवरव्यू', 'सब कुछ दिखाओ', 'सारे गोल्स और डेडलाइन्स'. "
+        "Returns three distinct sections: 1) Today, 2) Goals, 3) Deadlines (general/secondary tasks are kept separate unless asked)."
+    ),
+    annotations=ToolAnnotations(
+        title="Full Overview",
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=True,
+        openWorldHint=False,
+    ),
+)
+def full_overview() -> dict:
+    """Return the 3 distinct big-picture sections: Today, Goals, and Deadlines."""
+    settings = get_settings()
+    return get_full_overview(settings.owner_user_id)
 
 
 @mcp.tool(

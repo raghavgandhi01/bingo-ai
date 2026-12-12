@@ -46,3 +46,11 @@ Every design or scope decision is recorded here with date, what was decided, why
 - **What:** Reverted the `plan_assist` split and `get_briefing` preloading back to the `4e784bd` Phase 4 design, and set uniform `ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)` across all 6 MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`).
 - **Why:** Bingo AI is strictly a single-owner personal assistant; the owner requested that Gemini treat all tools uniformly as read-only (`readOnlyHint=True`, `idempotentHint=True`) to avoid repeated Allow/Deny confirmation dialogs without altering the existing 6-tool behavior.
 - **Approved by:** Owner
+
+## 2026-12-12 — Separate `get_briefing` (Today-only) and `full_overview` (Today + Goals + Deadlines)
+- **What:**
+  1. `get_briefing` now returns ONLY Today (`primary` tasks + deadlines literally due today + missed deadlines), plus rules/resurfaced items/wins/threads — removing active Goals and future Deadlines.
+  2. Added `full_overview` (with uniform `readOnlyHint=True, idempotentHint=True` and rich English/Hinglish/Hindi triggers) returning 3 distinct sections: **Today**, **Goals**, and **Deadlines** (due today, upcoming, missed).
+  3. Kept general/`secondary` tasks out of both tools (only fetched separately when asked).
+- **Why:** Prevents Today's checklist from mixing with broader Goals and future Deadlines while keeping a dedicated one-call overview of all three.
+- **Approved by:** Owner
