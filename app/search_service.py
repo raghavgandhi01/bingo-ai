@@ -1,20 +1,25 @@
-"""Hybrid search (meaning + exact words, active first, then inactive & inbox)."""
+"""Hybrid search (meaning + exact words, active first, then dormant/wins/inbox/threads)."""
 
 from app.ai_clients import embed_text
 from app.config import get_settings
 from app.db import get_connection
-from app.worker import _vector_literal
+
+
+def _vector_literal(vec: list[float] | None) -> str | None:
+    if not vec:
+        return None
+    return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
 
 
 def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) -> list[dict]:
-    """Search active items first by meaning + exact words, then inactive if needed."""
+    """Search active items first by meaning + exact words, then dormant/wins/inbox."""
     settings = get_settings()
     clean_q = query.strip()
     pattern = f"%{clean_q}%"
     vec = embed_text(clean_q)
     vec_str = _vector_literal(vec)
 
-    def _query_state(cur, state: str) -> list[dict]:
+    def _query_states(cur, states: tuple[str, ...]) -> list[dict]:
         if vec_str:
             cur.execute(
                 """
@@ -24,7 +29,7 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
                        + COALESCE(1 - (embedding <=> %s::vector), 0.0) AS score
                 FROM items
                 WHERE user_id = %s
-                  AND state = %s
+                  AND state = ANY(%s)
                   AND (
                     title ILIKE %s OR summary ILIKE %s OR content ILIKE %s
                     OR (embedding IS NOT NULL AND (1 - (embedding <=> %s::vector)) >= 0.45)
@@ -34,7 +39,7 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
                 """,
                 (
                     pattern, pattern, pattern, vec_str,
-                    settings.owner_user_id, state,
+                    settings.owner_user_id, list(states),
                     pattern, pattern, pattern, vec_str,
                     limit,
                 ),
@@ -46,12 +51,12 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
                        1.0 AS score
                 FROM items
                 WHERE user_id = %s
-                  AND state = %s
+                  AND state = ANY(%s)
                   AND (title ILIKE %s OR summary ILIKE %s OR content ILIKE %s)
                 ORDER BY last_touched_at DESC
                 LIMIT %s
                 """,
-                (settings.owner_user_id, state, pattern, pattern, pattern, limit),
+                (settings.owner_user_id, list(states), pattern, pattern, pattern, limit),
             )
         return [
             {
@@ -71,17 +76,54 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
     with get_connection() as conn:
         with conn.cursor() as cur:
             # 1. Active items first (Locked Decision 3)
-            results = _query_state(cur, "active")
+            results = _query_states(cur, ("active",))
 
-            # 2. Inactive items only if nothing strong matched in active (or requested)
+            # 2. Dormant / inactive items only if nothing matched active (or requested)
             if not results or include_inactive:
-                inactive_hits = _query_state(cur, "inactive")
+                dormant_hits = _query_states(cur, ("dormant", "inactive"))
                 seen = {r["id"] for r in results}
-                for hit in inactive_hits:
+                for hit in dormant_hits:
                     if hit["id"] not in seen and len(results) < limit:
                         results.append(hit)
 
-            # 3. Any brand-new unprocessed inbox items
+            # 3. Completed wins (ego boost / checking what was finished)
+            wins_keywords = ("completed", "finished", "done", "win", "wins", "ego", "achieve")
+            if len(results) < limit or any(w in clean_q.lower() for w in wins_keywords):
+                if any(w in clean_q.lower() for w in wins_keywords):
+                    cur.execute(
+                        """
+                        SELECT id, kind, title, win_text, completed_at
+                        FROM completed_wins
+                        WHERE user_id = %s
+                        ORDER BY completed_at DESC
+                        LIMIT %s
+                        """,
+                        (settings.owner_user_id, limit),
+                    )
+                else:
+                    cur.execute(
+                        """
+                        SELECT id, kind, title, win_text, completed_at
+                        FROM completed_wins
+                        WHERE user_id = %s AND (title ILIKE %s OR win_text ILIKE %s)
+                        ORDER BY completed_at DESC
+                        LIMIT %s
+                        """,
+                        (settings.owner_user_id, pattern, pattern, max(1, limit - len(results))),
+                    )
+                for r in cur.fetchall():
+                    if len(results) < limit:
+                        results.append(
+                            {
+                                "id": str(r["id"]),
+                                "source": "completed_wins",
+                                "kind": r["kind"],
+                                "title": r["win_text"],
+                                "completed_at": r["completed_at"].strftime("%Y-%m-%d"),
+                            }
+                        )
+
+            # 4. Any brand-new unprocessed inbox items
             if len(results) < limit:
                 cur.execute(
                     """
@@ -103,7 +145,7 @@ def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) ->
                         }
                     )
 
-            # 4. Also check recent matching threads if still room
+            # 5. Matching subject threads if still room
             if len(results) < limit:
                 cur.execute(
                     """

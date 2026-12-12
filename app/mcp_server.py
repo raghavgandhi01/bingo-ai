@@ -1,6 +1,7 @@
-"""MCP tool server for Bingo AI (Phase 3: Intelligence)."""
+"""MCP tool server for Bingo AI (Phase 4: Planning, Progress, and Intelligence)."""
 
 import threading
+from typing import Literal
 from uuid import UUID
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
@@ -10,17 +11,20 @@ from psycopg.types.json import Jsonb
 from app.ai_clients import update_thread_running_summary
 from app.config import get_settings
 from app.db import get_connection
+from app.planning_service import execute_plan_action, get_today_snapshot
 from app.search_service import hybrid_search
 from app.worker import trigger_background_process
 
 STANDING_INSTRUCTIONS = (
     "You are Bingo, the owner's personal Jarvis second brain. "
     "1) Call get_briefing at the start of every new conversation. "
-    "2) Call capture for anything worth keeping (ideas, tasks, follow-ups, pings, tangents, or research findings with label='research')—never use built-in phone apps. "
-    "3) Call search before saying 'I don't know' when asked about past memory, ideas, tasks, or chats. "
-    "4) Whenever you use an item from search in your answer, call get_item on its id first (this keeps it active). "
-    "5) Call log_session when the owner says 'log this session' or when a chat wraps up. "
-    "6) Keep replies concise and natural (supports English, Hinglish, and Hindi)."
+    "2) Call manage_plan for tasks, Today's primary list, deadlines, goals, focusing on next step, completing/dropping items, or personal rules/facts. "
+    "3) Call capture for raw ideas, brain dumps, tangents, or web research findings (set label='research'). "
+    "4) Call search before saying 'I don't know' when asked about past memory, wins, or chats. "
+    "5) Whenever you use an item from search in your answer, call get_item on its id first. "
+    "6) Call log_session when the owner says 'log this session' or when a chat wraps up. "
+    "7) Today shows ALL primary tasks (titles only—never dump sub-steps or tiny first steps in Today; show tiny first step only on focus/get_item, and sub-steps only when asked). "
+    "8) Keep replies concise and natural (supports English, Hinglish, and Hindi)."
 )
 
 mcp = FastMCP(
@@ -38,10 +42,12 @@ mcp = FastMCP(
         "Call this automatically at the start of every new conversation, or when the owner says: "
         "'good morning', 'what's on my plate', 'what's due', 'briefing', 'catch me up', 'start my day', "
         "'daily summary', 'overview', 'what do I have today', 'what's pending', 'plan for today', "
-        "'kya pending hai', 'aaj kya karna hai', 'briefing do', 'status batao', 'subah ka update', "
-        "'aaj ka plan', 'kya chal raha hai', 'kaam kya hai', 'aaj ki list', 'kya bacha hai', 'update do', "
+        "'what did I finish', 'give me an ego boost', 'kya pending hai', 'aaj kya karna hai', 'briefing do', "
+        "'status batao', 'subah ka update', 'aaj ka plan', 'kya chal raha hai', 'kaam kya hai', "
+        "'aaj ki list', 'kya bacha hai', 'update do', 'kitna complete kiya', "
         "'आज क्या करना है', 'क्या बाकी है', 'मेरा अपडेट'. "
-        "Returns the owner's personal rules, open deadlines, goals, recent threads, and pending duplicate proposals."
+        "Returns personal rules/facts, Today's primary tasks (clean titles only), deadlines, missed deadlines, "
+        "active goals, 1-2 due Dump/Research items, recent completed wins, and pending duplicates."
     ),
     annotations=ToolAnnotations(
         readOnlyHint=True,
@@ -51,64 +57,93 @@ mcp = FastMCP(
     ),
 )
 def get_briefing() -> dict:
-    """Return a real start-of-chat briefing from the database."""
+    """Return the owner's real start-of-chat briefing."""
     settings = get_settings()
-    rules: list[dict] = []
-    deadlines: list[dict] = []
-    goals: list[dict] = []
-    recent_items: list[dict] = []
+    user_id = settings.owner_user_id
+    today_info = get_today_snapshot(user_id)
+
+    base_facts: list[dict] = []
+    active_goals: list[dict] = []
+    resurfaced_items: list[dict] = []
+    recent_wins: list[str] = []
+    total_wins = 0
     recent_threads: list[dict] = []
     pending_duplicates: list[dict] = []
 
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
-                "SELECT key, value FROM base_layer WHERE user_id = %s AND category = 'rule' LIMIT 10",
-                (settings.owner_user_id,),
+                "SELECT category, key, value FROM base_layer WHERE user_id = %s ORDER BY updated_at DESC LIMIT 12",
+                (user_id,),
             )
-            rules = [{"key": r["key"], "value": r["value"]} for r in cur.fetchall()]
-
-            cur.execute(
-                """
-                SELECT id, kind, title, summary, metadata
-                FROM items
-                WHERE user_id = %s AND state = 'active' AND department = 'planning'
-                ORDER BY last_touched_at DESC
-                LIMIT 8
-                """,
-                (settings.owner_user_id,),
-            )
-            for r in cur.fetchall():
-                entry = {"id": str(r["id"]), "title": r["title"], "summary": r["summary"]}
-                if r["kind"] == "deadline":
-                    deadlines.append(entry)
-                elif r["kind"] == "goal":
-                    goals.append(entry)
-
-            cur.execute(
-                """
-                SELECT id, department, kind, title
-                FROM items
-                WHERE user_id = %s AND state = 'active'
-                ORDER BY last_touched_at DESC
-                LIMIT 5
-                """,
-                (settings.owner_user_id,),
-            )
-            recent_items = [
-                {"id": str(r["id"]), "department": r["department"], "kind": r["kind"], "title": r["title"]}
+            base_facts = [
+                {"category": r["category"], "key": r["key"], "value": r["value"]}
                 for r in cur.fetchall()
             ]
 
             cur.execute(
                 """
-                SELECT subject, running_summary
-                FROM threads
-                WHERE user_id = %s
-                ORDER BY last_session_at DESC
-                LIMIT 3
+                SELECT i.id, i.title, g.description
+                FROM goals g
+                JOIN items i ON i.id = g.item_id
+                WHERE g.user_id = %s AND g.status = 'active'
+                ORDER BY i.last_touched_at DESC
+                LIMIT 6
                 """,
-                (settings.owner_user_id,),
+                (user_id,),
+            )
+            active_goals = [
+                {"id": str(r["id"]), "title": r["title"], "description": r["description"]}
+                for r in cur.fetchall()
+            ]
+
+            # 1-2 cyclic Dump/Research items due on their 3-day cycle
+            cur.execute(
+                """
+                SELECT id, department, title, summary
+                FROM items
+                WHERE user_id = %s
+                  AND state = 'active'
+                  AND department IN ('dump', 'research')
+                  AND next_resurface_at IS NOT NULL
+                  AND next_resurface_at <= NOW()
+                ORDER BY next_resurface_at ASC
+                LIMIT 2
+                """,
+                (user_id,),
+            )
+            due_rows = cur.fetchall()
+            for r in due_rows:
+                resurfaced_items.append(
+                    {
+                        "id": str(r["id"]),
+                        "department": r["department"],
+                        "title": r["title"],
+                        "summary": r["summary"],
+                    }
+                )
+                cur.execute(
+                    "UPDATE items SET next_resurface_at = NOW() + INTERVAL '3 days' WHERE id = %s",
+                    (r["id"],),
+                )
+
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM completed_wins WHERE user_id = %s",
+                (user_id,),
+            )
+            total_wins = cur.fetchone()["cnt"]
+            cur.execute(
+                "SELECT win_text FROM completed_wins WHERE user_id = %s ORDER BY completed_at DESC LIMIT 3",
+                (user_id,),
+            )
+            recent_wins = [r["win_text"] for r in cur.fetchall()]
+
+            cur.execute(
+                """
+                SELECT subject, running_summary FROM threads
+                WHERE user_id = %s ORDER BY last_session_at DESC LIMIT 3
+                """,
+                (user_id,),
             )
             recent_threads = [
                 {"subject": r["subject"], "summary": r["running_summary"]}
@@ -117,13 +152,11 @@ def get_briefing() -> dict:
 
             cur.execute(
                 """
-                SELECT id, item_a_id, item_b_id, reason
-                FROM duplicate_proposals
+                SELECT id, item_a_id, item_b_id, reason FROM duplicate_proposals
                 WHERE user_id = %s AND status = 'pending'
-                ORDER BY created_at DESC
-                LIMIT 3
+                ORDER BY created_at DESC LIMIT 3
                 """,
-                (settings.owner_user_id,),
+                (user_id,),
             )
             pending_duplicates = [
                 {
@@ -134,37 +167,47 @@ def get_briefing() -> dict:
                 }
                 for r in cur.fetchall()
             ]
+        conn.commit()
+
+    hints: list[str] = []
+    if today_info["missed_deadlines"]:
+        hints.append(f"{len(today_info['missed_deadlines'])} missed deadline(s)—ask owner to reschedule, complete, or drop.")
+    if today_info["low_today_prompt"]:
+        hints.append(today_info["low_today_prompt"])
+    if pending_duplicates:
+        hints.append(f"Ask owner about {len(pending_duplicates)} possible duplicate(s).")
+    if resurfaced_items:
+        hints.append(f"Check if owner wants to keep, make dormant, or forget {len(resurfaced_items)} resurfaced Dump/Research item(s).")
 
     return {
         "owner_timezone": "Asia/Kolkata (IST +05:30)",
         "quiet_hours": "None",
         "brief_schedule": "3 times a day",
-        "rules": rules,
-        "open_deadlines": deadlines,
-        "active_goals": goals,
-        "recent_items": recent_items,
+        "base_layer": base_facts,
+        "today_primary_tasks": today_info["primary_tasks"],
+        "open_deadlines": today_info["open_deadlines"],
+        "missed_deadlines": today_info["missed_deadlines"],
+        "active_goals": active_goals,
+        "resurfaced_dump_research": resurfaced_items,
+        "completed_wins_total": total_wins,
+        "recent_wins": recent_wins,
         "recent_threads": recent_threads,
         "pending_duplicates": pending_duplicates,
-        "suggested_next": (
-            f"Ask owner about {len(pending_duplicates)} possible duplicate(s)."
-            if pending_duplicates
-            else "Ready to capture thoughts or search memory."
-        ),
+        "suggested_next": " ".join(hints) if hints else "Ready to help with Today or capture thoughts.",
     }
 
 
 @mcp.tool(
     description=(
-        "Call this automatically whenever the owner shares a thought, task, follow-up, ping, deadline, tangent, "
-        "or info worth keeping, and after web research (set label='research'). "
+        "Call this automatically whenever the owner shares a raw idea, brain dump, tangent, info worth keeping, "
+        "or after web research (set label='research'). "
         "Triggers on English/Hinglish/Hindi phrases like: "
-        "'save this', 'remember this', 'brain dump', 'keep in mind', 'ping me', 'nudge me', 'follow up', 'add task', 'log this', "
-        "'jot this down', 'store this', 'don't let me forget', 'put this in Bingo', 'new idea', 'thought', 'todo', "
+        "'save this', 'remember this', 'brain dump', 'keep in mind', 'log this', 'jot this down', 'store this', "
+        "'don't let me forget', 'put this in Bingo', 'new idea', 'thought', 'note this', 'take a note', "
         "'idea hai', 'yaad rakhna', 'likh le', 'save kar', 'dimag mein rakh', 'bingo mein daal', 'capture kar', "
-        "'bhoolna mat', 'ping kar dena', 'bata dena', 'add kar de', 'daal de', 'rakh le', 'ek kaam hai', 'soch raha tha', 'likh ke rakh', "
-        "'याद रखना', 'लिख ले', 'सेव कर', 'भूलना मत', 'बता देना', 'ध्यान में रखना'. "
-        "Always route personal memory and follow-ups here instead of built-in phone apps. "
-        "Saves raw text immediately to the inbox and sorts in the background."
+        "'bhoolna mat', 'daal de', 'rakh le', 'soch raha tha', 'likh ke rakh', 'research save kar', "
+        "'याद रखना', 'लिख ले', 'सेव कर', 'भूलना मत', 'ध्यान में रखना'. "
+        "Saves raw text immediately to the inbox and sorts in the background (sets 3-day cyclic bring-back on Dump/Research)."
     ),
     annotations=ToolAnnotations(
         readOnlyHint=True,
@@ -204,14 +247,15 @@ def capture(text: str, label: str = "dump") -> dict:
 @mcp.tool(
     description=(
         "Call this automatically before saying 'I don't know' whenever the owner asks about "
-        "past memory, ideas, tasks, deadlines, or previous chats. "
+        "past memory, ideas, tasks, deadlines, completed wins, or previous chats. "
         "Triggers on English/Hinglish/Hindi phrases like: "
         "'what did I say', 'did I save', 'check memory', 'find', 'look up', 'recall', 'where did I put', "
         "'do I have anything on', 'tell me about', 'what was that', 'search', 'bring up', 'check what I said', "
-        "'kya baat hui thi', 'dhundh', 'pehle kya bola tha', 'memory check kar', 'kya save kiya tha', "
-        "'kya likha tha', 'bata na kya tha', 'dekho toh', 'mila kya', 'nikal ke de', 'yaad hai kya', 'check kar', 'kuch tha kya', "
+        "'what did I complete', 'show my wins', 'ego boost', 'kya baat hui thi', 'dhundh', 'pehle kya bola tha', "
+        "'memory check kar', 'kya save kiya tha', 'kya likha tha', 'bata na kya tha', 'dekho toh', 'mila kya', "
+        "'nikal ke de', 'yaad hai kya', 'check kar', 'kuch tha kya', 'kitna khatam kiya', "
         "'ढूंढो', 'क्या बात हुई थी', 'पहले क्या बोला था', 'याद है क्या'. "
-        "Searches by meaning + exact words (active items first, then inactive, inbox, and threads)."
+        "Searches by meaning + exact words (active first, then dormant, completed wins, inbox, and threads)."
     ),
     annotations=ToolAnnotations(
         readOnlyHint=True,
@@ -221,7 +265,7 @@ def capture(text: str, label: str = "dump") -> dict:
     ),
 )
 def search(query: str, include_inactive: bool = False) -> dict:
-    """Hybrid search by meaning + exact words (active first, then inactive)."""
+    """Hybrid search by meaning + exact words (active first, then dormant & wins)."""
     matches = hybrid_search(query, include_inactive=include_inactive, limit=5)
     return {"query": query, "count": len(matches), "matches": matches}
 
@@ -229,10 +273,10 @@ def search(query: str, include_inactive: bool = False) -> dict:
 @mcp.tool(
     description=(
         "Call this automatically whenever you use an item from search in your answer, or when the owner asks to "
-        "open, expand, or read full details of a saved item. "
-        "Triggers on phrases like: 'open this', 'show details', 'tell me more about that item', 'expand', "
+        "open, expand, or view full details of one specific saved item or task (shows tiny first step on tasks). "
+        "Triggers on phrases like: 'open this', 'show details', 'tell me more about that item', 'expand', 'view task', "
         "'poora dikhao', 'detail batao', 'khol ke dikhao', 'iske baare mein detail do', 'पूरी जानकारी दिखाओ'. "
-        "Also reactivates inactive items when opened."
+        "Also wakes dormant items back to active when opened."
     ),
     annotations=ToolAnnotations(
         readOnlyHint=True,
@@ -242,7 +286,7 @@ def search(query: str, include_inactive: bool = False) -> dict:
     ),
 )
 def get_item(item_id: str) -> dict:
-    """Open one full item by ID, update last_touched_at, and reactivate if inactive."""
+    """Open one full item by ID, wake if dormant/inactive, and include tiny_first_step if task."""
     settings = get_settings()
     try:
         uid = UUID(item_id)
@@ -254,18 +298,44 @@ def get_item(item_id: str) -> dict:
             cur.execute(
                 """
                 UPDATE items
-                SET state = 'active', last_touched_at = NOW()
+                SET state = 'active', last_touched_at = NOW(),
+                    next_resurface_at = CASE
+                        WHEN department IN ('dump', 'research') AND next_resurface_at IS NULL
+                        THEN NOW() + INTERVAL '3 days'
+                        ELSE next_resurface_at
+                    END
                 WHERE id = %s AND user_id = %s
                 RETURNING id, department, kind, title, summary, content, state,
-                          tags, labels, metadata, created_at, last_touched_at
+                          tags, labels, metadata
                 """,
                 (uid, settings.owner_user_id),
             )
             row = cur.fetchone()
-        conn.commit()
+            if not row:
+                return {"error": "Item not found."}
 
-    if not row:
-        return {"error": "Item not found."}
+            extra: dict = {}
+            if row["kind"] == "task":
+                cur.execute(
+                    "SELECT bucket, priority, tiny_first_step, ping_at FROM tasks WHERE item_id = %s",
+                    (uid,),
+                )
+                t_row = cur.fetchone()
+                if t_row:
+                    extra["bucket"] = t_row["bucket"]
+                    extra["priority"] = t_row["priority"]
+                    extra["tiny_first_step"] = t_row["tiny_first_step"]
+            elif row["kind"] == "deadline":
+                cur.execute(
+                    "SELECT due_at, status, importance FROM deadlines WHERE item_id = %s",
+                    (uid,),
+                )
+                d_row = cur.fetchone()
+                if d_row:
+                    extra["due_at"] = d_row["due_at"].isoformat()
+                    extra["deadline_status"] = d_row["status"]
+                    extra["importance"] = d_row["importance"]
+        conn.commit()
 
     return {
         "id": str(row["id"]),
@@ -278,7 +348,84 @@ def get_item(item_id: str) -> dict:
         "tags": row["tags"],
         "labels": row["labels"],
         "metadata": row["metadata"],
+        **extra,
     }
+
+
+@mcp.tool(
+    description=(
+        "Main planner tool for tasks, Today's primary list, deadlines, goals, plan updates, and personal rules/facts. "
+        "Use action:\n"
+        "- 'add': add task (with goal_tag or 'everyday', priority='primary'|'secondary'), deadline (with due_at), goal, or rule/fact/person.\n"
+        "- 'update': change title/plan (saves old core), move deadline date, flip primary<->secondary, set dormant/active, or approve/dismiss duplicate proposal_id.\n"
+        "- 'complete': mark task/deadline/goal finished (saves 1-line Completed Win, clears active list).\n"
+        "- 'drop': cancel item, or move task out of Today to secondary (when='today').\n"
+        "- 'split' / 'show_substeps': break a big task down or reveal hidden sub-steps when asked.\n"
+        "- 'focus': pick the single best task right now (or named task) and give its tiny 2-min first step.\n"
+        "- 'suggest_today': show all primary tasks in Today; if <3, suggest secondary tasks to promote.\n"
+        "- 'approve_today': promote approved secondary tasks into Today (primary).\n"
+        "- 'set_ping': schedule a follow-up ping/bring-back date.\n"
+        "Triggers on English/Hinglish/Hindi phrases like: 'add task', 'new deadline', 'create goal', 'make primary', "
+        "'make secondary', 'add to today', 'what should I do now', 'next step', 'focus', 'tiny step', "
+        "'I finished', 'mark done', 'completed', 'break this down', 'show steps', 'move deadline', 'change plan', "
+        "'make dormant', 'ping me at', 'suggest today', 'approve today', "
+        "'kaam add kar', 'aaj mein daal', 'primary bana de', 'secondary kar de', 'ho gaya', 'khatam kiya', "
+        "'abhi kya karoon', 'pehla step kya hai', 'chhote steps batao', 'deadline aage badhao', 'dormant kar de', "
+        "'plan badal gaya', 'aaj ki list approve kar', 'bata dena', 'ping kar dena', 'याद दिला देना', 'हो गया', 'अभी क्या करूँ'."
+    ),
+    annotations=ToolAnnotations(
+        readOnlyHint=True,
+        destructiveHint=False,
+        idempotentHint=False,
+        openWorldHint=False,
+    ),
+)
+def manage_plan(
+    action: Literal[
+        "add",
+        "update",
+        "complete",
+        "drop",
+        "split",
+        "show_substeps",
+        "focus",
+        "suggest_today",
+        "approve_today",
+        "set_ping",
+    ],
+    query: str | None = None,
+    item_id: str | None = None,
+    title: str | None = None,
+    kind: Literal["task", "deadline", "goal", "rule", "fact", "person"] | None = None,
+    goal_tag: str | None = None,
+    priority: Literal["primary", "secondary"] | None = None,
+    due_at: str | None = None,
+    when: str | None = None,
+    importance: Literal["low", "normal", "high", "critical"] = "normal",
+    size: Literal["tiny", "small", "medium", "large"] = "medium",
+    estimated_minutes: int | None = None,
+    summary: str | None = None,
+    state: Literal["active", "dormant"] | None = None,
+    proposal_id: str | None = None,
+) -> dict:
+    """Execute one of the 10 planning/progress actions."""
+    return execute_plan_action(
+        action=action,
+        item_id=item_id,
+        query=query,
+        title=title,
+        kind=kind,
+        goal_tag=goal_tag,
+        priority=priority,
+        due_at=due_at,
+        when=when,
+        importance=importance,
+        size=size,
+        estimated_minutes=estimated_minutes,
+        summary=summary,
+        state=state,
+        proposal_id=proposal_id,
+    )
 
 
 def _update_thread_bg(thread_id: UUID, subject: str, prev_summary: str, new_summary: str) -> None:
@@ -298,9 +445,9 @@ def _update_thread_bg(thread_id: UUID, subject: str, prev_summary: str, new_summ
 @mcp.tool(
     description=(
         "Call this when the owner asks to wrap up or save the current chat, or when a conversation finishes. "
-        "Triggers on phrases like: 'log this session', 'wrap up', 'save this chat', 'end session', 'summarize this chat', "
-        "'session save kar', 'chat log kar', 'aaj ki baat save kar', 'summary bana de', 'session khatam', "
-        "'इस चैट को सेव करो', 'सारांश बनाओ'. "
+        "Triggers on English/Hinglish/Hindi phrases like: 'log this session', 'wrap up', 'save this chat', 'end session', "
+        "'summarize this chat', 'close chat', 'store recap', 'session save kar', 'chat log kar', 'aaj ki baat save kar', "
+        "'summary bana de', 'session khatam', 'baat khatam', 'इस चैट को सेव करो', 'सारांश बनाओ'. "
         "Saves a short recap (title, key_points, decisions, open_items) and groups it into a subject thread."
     ),
     annotations=ToolAnnotations(

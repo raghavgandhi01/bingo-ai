@@ -1,0 +1,1111 @@
+"""Planning & Progress service for Bingo AI (Phase 4).
+
+Implements Deadlines, Goals, Primary/Secondary Today, Tasks (Goal or Everyday),
+Plan Versions, Completed Wins, 3-day Dump/Research cycling, Base Layer,
+and all 10 `manage_plan` actions with strict 2-second Groq fallbacks.
+"""
+
+import re
+import threading
+from datetime import datetime, timedelta, timezone
+from uuid import UUID
+from psycopg.types.json import Jsonb
+
+from app.ai_clients import (
+    embed_text,
+    pick_focus_fast,
+    split_task_fast,
+    suggest_today_fast,
+)
+from app.config import get_settings
+from app.db import get_connection
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def _now_ist() -> datetime:
+    return datetime.now(IST)
+
+
+def _vector_literal(vec: list[float] | None) -> str | None:
+    if not vec:
+        return None
+    return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
+
+
+def parse_ist_datetime(raw: str | None, default_hour: int = 18) -> datetime | None:
+    """Parse an ISO date/datetime or simple relative string into IST timestamptz."""
+    if not raw or not raw.strip():
+        return None
+    text = raw.strip()
+    lower = text.lower()
+    now = _now_ist()
+
+    if lower == "today":
+        return now.replace(hour=default_hour, minute=0, second=0, microsecond=0)
+    if lower == "tomorrow":
+        return (now + timedelta(days=1)).replace(
+            hour=default_hour, minute=0, second=0, microsecond=0
+        )
+    m_days = re.fullmatch(r"in\s+(\d+)\s+days?", lower)
+    if m_days:
+        return (now + timedelta(days=int(m_days.group(1)))).replace(
+            hour=default_hour, minute=0, second=0, microsecond=0
+        )
+    m_hours = re.fullmatch(r"in\s+(\d+)\s+hours?", lower)
+    if m_hours:
+        return now + timedelta(hours=int(m_hours.group(1)))
+
+    # Date-only YYYY-MM-DD
+    if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
+        dt = datetime.strptime(text, "%Y-%m-%d")
+        return dt.replace(hour=default_hour, minute=0, second=0, tzinfo=IST)
+
+    # Full ISO datetime
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
+    try:
+        dt = datetime.fromisoformat(normalized)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=IST)
+        return dt.astimezone(IST)
+    except ValueError:
+        return None
+
+
+def _default_tiny_first_step(title: str) -> str:
+    return f"Open what you need and spend 2 minutes starting: {title}"
+
+
+def _deterministic_split(title: str) -> tuple[str, list[str]]:
+    tiny = _default_tiny_first_step(title)
+    steps = [
+        f"Set up workspace and outline key pieces for: {title}",
+        f"Complete the core work for: {title}",
+        f"Do a quick final check and wrap up: {title}",
+    ]
+    return tiny, steps
+
+
+def _auto_split_background(item_id: UUID, title: str, summary: str) -> None:
+    """Quietly generate sub-steps in background for large tasks (>30 min)."""
+    try:
+        res = split_task_fast(title, summary, timeout_seconds=8.0)
+        tiny, steps = res.tiny_first_step, res.sub_steps
+    except Exception:
+        tiny, steps = _deterministic_split(title)
+
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    UPDATE tasks
+                    SET tiny_first_step = CASE WHEN tiny_first_step = '' THEN %s ELSE tiny_first_step END,
+                        sub_steps = %s
+                    WHERE item_id = %s
+                    """,
+                    (tiny, Jsonb(steps), item_id),
+                )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _resolve_goal(
+    cur, user_id: str, goal_tag: str | None
+) -> tuple[UUID | None, str, str | None, str | None]:
+    """Resolve goal_tag to (goal_id, bucket, missing_goal_hint, matched_goal_title)."""
+    if not goal_tag or goal_tag.strip().lower() in ("", "everyday", "none"):
+        return None, "everyday", None, None
+
+    clean = goal_tag.strip()
+    try:
+        uid = UUID(clean)
+        cur.execute(
+            """
+            SELECT i.id, i.title FROM items i
+            JOIN goals g ON g.item_id = i.id
+            WHERE i.id = %s AND i.user_id = %s AND g.status = 'active'
+            """,
+            (uid, user_id),
+        )
+        row = cur.fetchone()
+        if row:
+            return row["id"], "goal", None, row["title"]
+    except ValueError:
+        pass
+
+    cur.execute(
+        """
+        SELECT i.id, i.title FROM items i
+        JOIN goals g ON g.item_id = i.id
+        WHERE i.user_id = %s AND g.status = 'active' AND i.title ILIKE %s
+        ORDER BY i.last_touched_at DESC
+        LIMIT 1
+        """,
+        (user_id, f"%{clean}%"),
+    )
+    row = cur.fetchone()
+    if row:
+        return row["id"], "goal", None, row["title"]
+    return None, "everyday", clean, None
+
+
+def _resolve_target(
+    cur,
+    user_id: str,
+    item_id: str | None = None,
+    query: str | None = None,
+    kind: str | None = None,
+) -> dict:
+    """Resolve an item by UUID or natural phrase without letting voice mode guess blindly."""
+    base_sql = """
+        SELECT i.id, i.department, i.kind, i.title, i.summary, i.content, i.state, i.tags, i.labels,
+               t.priority AS task_priority, t.bucket AS task_bucket, t.goal_id AS task_goal_id,
+               t.tiny_first_step, t.sub_steps, t.size AS task_size, t.ping_at AS task_ping_at,
+               d.due_at AS deadline_due_at, d.status AS deadline_status, d.importance AS deadline_importance,
+               g.status AS goal_status, g.description AS goal_description
+        FROM items i
+        LEFT JOIN tasks t ON t.item_id = i.id
+        LEFT JOIN deadlines d ON d.item_id = i.id
+        LEFT JOIN goals g ON g.item_id = i.id
+        WHERE i.user_id = %s
+    """
+    if item_id:
+        try:
+            uid = UUID(item_id.strip())
+        except ValueError:
+            return {"status": "not_found", "message": "Invalid item_id format."}
+        cur.execute(base_sql + " AND i.id = %s", (user_id, uid))
+        row = cur.fetchone()
+        if not row:
+            return {"status": "not_found", "message": "Item not found."}
+        return {"status": "ok", "item": row}
+
+    if not query or not query.strip():
+        return {"status": "not_found", "message": "Please provide an item name or ID."}
+
+    clean_q = query.strip()
+    kind_filter = " AND i.kind = %s" if kind in ("task", "deadline", "goal") else ""
+    params_exact = [user_id, clean_q] + ([kind] if kind_filter else [])
+    cur.execute(base_sql + kind_filter + " AND LOWER(i.title) = LOWER(%s) LIMIT 2", params_exact)
+    exact_rows = cur.fetchall()
+    if len(exact_rows) == 1:
+        return {"status": "ok", "item": exact_rows[0]}
+
+    pattern = f"%{clean_q}%"
+    params_like = [user_id] + ([kind] if kind_filter else []) + [pattern, pattern]
+    cur.execute(
+        base_sql
+        + kind_filter
+        + " AND (i.title ILIKE %s OR i.summary ILIKE %s) ORDER BY i.last_touched_at DESC LIMIT 5",
+        params_like,
+    )
+    rows = cur.fetchall()
+    if not rows:
+        return {"status": "not_found", "message": f"No matching item found for '{clean_q}'."}
+    if len(rows) == 1:
+        return {"status": "ok", "item": rows[0]}
+
+    return {
+        "status": "ambiguous",
+        "message": f"Found {len(rows)} matches for '{clean_q}'. Ask the owner which one they mean.",
+        "matches": [
+            {"id": str(r["id"]), "kind": r["kind"], "title": r["title"]} for r in rows[:3]
+        ],
+    }
+
+
+def _record_plan_version(cur, user_id: str, item_id: UUID, old_core: str, reason: str) -> None:
+    cur.execute(
+        "SELECT COALESCE(MAX(version_num), 0) + 1 AS next_ver FROM plan_versions WHERE item_id = %s",
+        (item_id,),
+    )
+    next_ver = cur.fetchone()["next_ver"]
+    cur.execute(
+        """
+        INSERT INTO plan_versions (user_id, item_id, version_num, old_core, change_reason)
+        VALUES (%s, %s, %s, %s, %s)
+        """,
+        (user_id, item_id, next_ver, old_core[:300], reason[:200]),
+    )
+
+
+def get_today_snapshot(user_id: str) -> dict:
+    """Return clean Today view (all open primary tasks, due/missed deadlines, low-Today flag)."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            # Flag any past-due open deadlines as 'missed' (never silently move due_at)
+            cur.execute(
+                """
+                UPDATE deadlines
+                SET status = 'missed'
+                WHERE user_id = %s AND status = 'open' AND due_at < NOW()
+                """,
+                (user_id,),
+            )
+
+            # ALL open primary tasks (titles + goal/everyday tag only — no sub-steps, no tiny first step)
+            cur.execute(
+                """
+                SELECT i.id, i.title, t.bucket, g.title AS goal_title
+                FROM tasks t
+                JOIN items i ON i.id = t.item_id
+                LEFT JOIN items g ON g.id = t.goal_id
+                WHERE t.user_id = %s AND t.status = 'open' AND t.priority = 'primary'
+                ORDER BY i.created_at ASC
+                """,
+                (user_id,),
+            )
+            primary_tasks = [
+                {
+                    "id": str(r["id"]),
+                    "title": r["title"],
+                    "tag": r["goal_title"] or "everyday",
+                }
+                for r in cur.fetchall()
+            ]
+
+            cur.execute(
+                """
+                SELECT i.id, i.title, d.due_at, d.status, d.importance
+                FROM deadlines d
+                JOIN items i ON i.id = d.item_id
+                WHERE d.user_id = %s AND d.status IN ('open', 'missed')
+                ORDER BY d.due_at ASC
+                LIMIT 8
+                """,
+                (user_id,),
+            )
+            open_deadlines = []
+            missed_deadlines = []
+            for r in cur.fetchall():
+                entry = {
+                    "id": str(r["id"]),
+                    "title": r["title"],
+                    "due_at": r["due_at"].astimezone(IST).strftime("%Y-%m-%d %H:%M IST"),
+                    "importance": r["importance"],
+                }
+                if r["status"] == "missed":
+                    missed_deadlines.append(entry)
+                else:
+                    open_deadlines.append(entry)
+
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = %s AND status = 'open' AND priority = 'secondary'",
+                (user_id,),
+            )
+            secondary_count = cur.fetchone()["cnt"]
+        conn.commit()
+
+    low_today = len(primary_tasks) < 3
+    return {
+        "primary_tasks": primary_tasks,
+        "primary_count": len(primary_tasks),
+        "secondary_count": secondary_count,
+        "low_today": low_today,
+        "low_today_prompt": (
+            f"Today only has {len(primary_tasks)} primary task(s). "
+            "Ask if owner wants to promote secondary tasks or add new ones."
+            if low_today
+            else None
+        ),
+        "open_deadlines": open_deadlines,
+        "missed_deadlines": missed_deadlines,
+    }
+
+
+def _embed_item_background(item_id: UUID, text: str) -> None:
+    """Compute and store 768-dim embedding asynchronously so add stays instant."""
+    try:
+        vec = embed_text(text)
+        vec_str = _vector_literal(vec)
+        if not vec_str:
+            return
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE items SET embedding = %s::vector WHERE id = %s",
+                    (vec_str, item_id),
+                )
+            conn.commit()
+    except Exception:
+        pass
+
+
+def _handle_add(
+    user_id: str,
+    title: str,
+    kind: str = "task",
+    goal_tag: str | None = None,
+    priority: str | None = None,
+    due_at: str | None = None,
+    importance: str = "normal",
+    size: str = "medium",
+    estimated_minutes: int | None = None,
+    summary: str = "",
+    category: str | None = None,
+    key: str | None = None,
+) -> dict:
+    clean_title = (title or "").strip()
+    if not clean_title:
+        return {"status": "error", "message": "Title is required to add an item."}
+
+    # Base layer entries (rules, facts, people)
+    if kind in ("rule", "fact", "person") or category in ("rule", "fact", "person"):
+        cat = category if category in ("rule", "fact", "person") else kind
+        fact_key = (key or clean_title)[:80]
+        fact_val = (summary or clean_title)[:300]
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO base_layer (user_id, category, key, value)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (user_id, category, key)
+                    DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+                    RETURNING id
+                    """,
+                    (user_id, cat, fact_key, fact_val),
+                )
+                row_id = cur.fetchone()["id"]
+            conn.commit()
+        return {"status": "saved", "kind": cat, "id": str(row_id), "message": f"Saved {cat}."}
+
+    vec_str = None
+
+    if kind == "deadline":
+        parsed_due = parse_ist_datetime(due_at, default_hour=18)
+        if not parsed_due:
+            return {
+                "status": "needs_info",
+                "message": "Please give a date/time for this deadline (e.g. '2026-12-18 17:00' or 'tomorrow').",
+            }
+        imp = importance if importance in ("low", "normal", "high", "critical") else "normal"
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO items (user_id, department, kind, title, summary, content, embedding)
+                    VALUES (%s, 'planning', 'deadline', %s, %s, %s, %s::vector)
+                    RETURNING id
+                    """,
+                    (user_id, clean_title[:160], summary or clean_title, summary or clean_title, vec_str),
+                )
+                item_id = cur.fetchone()["id"]
+                cur.execute(
+                    """
+                    INSERT INTO deadlines (user_id, item_id, due_at, status, importance)
+                    VALUES (%s, %s, %s, 'open', %s)
+                    """,
+                    (user_id, item_id, parsed_due, imp),
+                )
+            conn.commit()
+        threading.Thread(
+            target=_embed_item_background,
+            args=(item_id, f"{clean_title}\n{summary}"),
+            daemon=True,
+        ).start()
+        return {
+            "status": "added",
+            "kind": "deadline",
+            "id": str(item_id),
+            "title": clean_title,
+            "due_at": parsed_due.strftime("%Y-%m-%d %H:%M IST"),
+            "importance": imp,
+        }
+
+    if kind == "goal":
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO items (user_id, department, kind, title, summary, content, embedding)
+                    VALUES (%s, 'planning', 'goal', %s, %s, %s, %s::vector)
+                    RETURNING id
+                    """,
+                    (user_id, clean_title[:160], summary or clean_title, summary or clean_title, vec_str),
+                )
+                item_id = cur.fetchone()["id"]
+                cur.execute(
+                    """
+                    INSERT INTO goals (user_id, item_id, description, status)
+                    VALUES (%s, %s, %s, 'active')
+                    """,
+                    (user_id, item_id, summary or clean_title),
+                )
+            conn.commit()
+        threading.Thread(
+            target=_embed_item_background,
+            args=(item_id, f"{clean_title}\n{summary}"),
+            daemon=True,
+        ).start()
+        return {"status": "added", "kind": "goal", "id": str(item_id), "title": clean_title}
+
+    # Default: task (with goal_tag or everyday, plus primary or secondary)
+    prio = priority if priority in ("primary", "secondary") else "secondary"
+    sz = size if size in ("tiny", "small", "medium", "large") else "medium"
+    tiny_step = _default_tiny_first_step(clean_title)
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            goal_id, bucket, missing_goal, matched_goal_title = _resolve_goal(cur, user_id, goal_tag)
+            tags = [prio, matched_goal_title or "everyday"]
+            cur.execute(
+                """
+                INSERT INTO items (user_id, department, kind, title, summary, content, tags, embedding)
+                VALUES (%s, 'progress', 'task', %s, %s, %s, %s, %s::vector)
+                RETURNING id
+                """,
+                (user_id, clean_title[:160], summary or clean_title, summary or clean_title, tags, vec_str),
+            )
+            item_id = cur.fetchone()["id"]
+            cur.execute(
+                """
+                INSERT INTO tasks (
+                    user_id, item_id, goal_id, bucket, priority, status, size,
+                    estimated_minutes, tiny_first_step
+                )
+                VALUES (%s, %s, %s, %s, %s, 'open', %s, %s, %s)
+                """,
+                (user_id, item_id, goal_id, bucket, prio, sz, estimated_minutes, tiny_step),
+            )
+        conn.commit()
+
+    # Auto-split big tasks (>30m or large) silently in background
+    if (estimated_minutes and estimated_minutes > 30) or sz == "large":
+        threading.Thread(
+            target=_auto_split_background,
+            args=(item_id, clean_title, summary),
+            daemon=True,
+        ).start()
+
+    threading.Thread(
+        target=_embed_item_background,
+        args=(item_id, f"{clean_title}\n{summary}"),
+        daemon=True,
+    ).start()
+
+    resp = {
+        "status": "added",
+        "kind": "task",
+        "id": str(item_id),
+        "title": clean_title,
+        "tag": matched_goal_title or "everyday",
+        "priority": prio,
+    }
+    if missing_goal:
+        resp["note_to_user"] = (
+            f"Saved under 'everyday' because no active goal named '{missing_goal}' exists yet. "
+            "Ask if owner wants to create that goal."
+        )
+    return resp
+
+
+def _handle_update(
+    user_id: str,
+    item_id: str | None = None,
+    query: str | None = None,
+    kind: str | None = None,
+    title: str | None = None,
+    summary: str | None = None,
+    priority: str | None = None,
+    goal_tag: str | None = None,
+    due_at: str | None = None,
+    state: str | None = None,
+    proposal_id: str | None = None,
+) -> dict:
+    # Handle duplicate proposal resolution
+    if proposal_id:
+        try:
+            pid = UUID(proposal_id.strip())
+        except ValueError:
+            return {"status": "error", "message": "Invalid proposal_id."}
+        action_word = (state or priority or title or "dismiss").lower()
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT id, item_a_id, item_b_id, status FROM duplicate_proposals WHERE id = %s AND user_id = %s",
+                    (pid, user_id),
+                )
+                prop = cur.fetchone()
+                if not prop:
+                    return {"status": "not_found", "message": "Duplicate proposal not found."}
+                if action_word in ("approve", "approved", "merge"):
+                    cur.execute("SELECT summary, content FROM items WHERE id = %s", (prop["item_b_id"],))
+                    b_row = cur.fetchone()
+                    if b_row:
+                        cur.execute(
+                            """
+                            UPDATE items
+                            SET content = content || E'\n\n[Merged]\n' || %s, last_touched_at = NOW()
+                            WHERE id = %s
+                            """,
+                            (b_row["content"] or b_row["summary"], prop["item_a_id"]),
+                        )
+                        cur.execute("DELETE FROM items WHERE id = %s", (prop["item_b_id"],))
+                    cur.execute("UPDATE duplicate_proposals SET status = 'approved' WHERE id = %s", (pid,))
+                    conn.commit()
+                    return {"status": "merged", "kept_item_id": str(prop["item_a_id"])}
+                cur.execute("UPDATE duplicate_proposals SET status = 'dismissed' WHERE id = %s", (pid,))
+            conn.commit()
+        return {"status": "dismissed", "proposal_id": str(pid)}
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            resolved = _resolve_target(cur, user_id, item_id=item_id, query=query, kind=kind)
+            if resolved["status"] != "ok":
+                return resolved
+            row = resolved["item"]
+            tid = row["id"]
+
+            # 1. Moved deadline -> replace due_at directly (no plan_versions clutter)
+            if row["kind"] == "deadline" and due_at:
+                parsed_due = parse_ist_datetime(due_at, default_hour=18)
+                if not parsed_due:
+                    return {"status": "needs_info", "message": "Could not parse new deadline date/time."}
+                cur.execute(
+                    "UPDATE deadlines SET due_at = %s, status = 'open' WHERE item_id = %s",
+                    (parsed_due, tid),
+                )
+                cur.execute("UPDATE items SET last_touched_at = NOW(), state = 'active' WHERE id = %s", (tid,))
+                conn.commit()
+                return {
+                    "status": "updated",
+                    "kind": "deadline",
+                    "id": str(tid),
+                    "title": row["title"],
+                    "due_at": parsed_due.strftime("%Y-%m-%d %H:%M IST"),
+                }
+
+            # 2. Plan/scope change -> save old core to plan_versions first
+            plan_changed = (title and title.strip() != row["title"]) or (
+                summary and summary.strip() != row["summary"]
+            )
+            if plan_changed and row["kind"] in ("goal", "task"):
+                old_core = f"{row['title']} — {row['summary']}".strip(" —")
+                _record_plan_version(cur, user_id, tid, old_core, "Plan updated by owner")
+
+            new_title = title.strip()[:160] if title and title.strip() else row["title"]
+            new_summary = summary.strip()[:600] if summary and summary.strip() else row["summary"]
+
+            # 3. Dormant / Active toggle (for Dump / Research)
+            new_state = row["state"]
+            resurface_sql = ""
+            if state in ("dormant", "active"):
+                new_state = state
+                if state == "dormant":
+                    resurface_sql = ", next_resurface_at = NULL"
+                elif row["department"] in ("dump", "research"):
+                    resurface_sql = ", next_resurface_at = NOW() + INTERVAL '3 days'"
+
+            cur.execute(
+                f"""
+                UPDATE items
+                SET title = %s, summary = %s, state = %s, last_touched_at = NOW(){resurface_sql}
+                WHERE id = %s
+                """,
+                (new_title, new_summary, new_state, tid),
+            )
+            if row["kind"] == "goal" and summary:
+                cur.execute("UPDATE goals SET description = %s WHERE item_id = %s", (new_summary, tid))
+
+            # 4. Task priority (primary/secondary) or goal_tag update
+            updates: dict = {"id": str(tid), "title": new_title, "state": new_state}
+            if row["kind"] == "task":
+                new_prio = (
+                    priority if priority in ("primary", "secondary") else row["task_priority"]
+                )
+                if goal_tag is not None:
+                    gid, bucket, missing_goal, _ = _resolve_goal(cur, user_id, goal_tag)
+                    cur.execute(
+                        "UPDATE tasks SET priority = %s, goal_id = %s, bucket = %s WHERE item_id = %s",
+                        (new_prio, gid, bucket, tid),
+                    )
+                    if missing_goal:
+                        updates["note_to_user"] = f"No active goal '{missing_goal}' found; placed in everyday."
+                elif priority in ("primary", "secondary"):
+                    cur.execute("UPDATE tasks SET priority = %s WHERE item_id = %s", (new_prio, tid))
+                updates["priority"] = new_prio
+            if plan_changed and row["kind"] in ("goal", "task"):
+                updates["old_plan_saved"] = True
+
+        conn.commit()
+    return {"status": "updated", **updates}
+
+
+def _handle_complete(
+    user_id: str, item_id: str | None = None, query: str | None = None, kind: str | None = None
+) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            resolved = _resolve_target(cur, user_id, item_id=item_id, query=query, kind=kind)
+            if resolved["status"] != "ok":
+                return resolved
+            row = resolved["item"]
+            tid = row["id"]
+            orphaned_tasks: list[str] = []
+
+            if row["kind"] == "goal":
+                cur.execute(
+                    """
+                    UPDATE tasks SET goal_id = NULL, bucket = 'everyday'
+                    WHERE goal_id = %s AND user_id = %s AND status = 'open'
+                    RETURNING item_id
+                    """,
+                    (tid, user_id),
+                )
+                moved_ids = [r["item_id"] for r in cur.fetchall()]
+                if moved_ids:
+                    cur.execute(
+                        "SELECT title FROM items WHERE id = ANY(%s)",
+                        (moved_ids,),
+                    )
+                    orphaned_tasks = [r["title"] for r in cur.fetchall()]
+
+            win_text = f"Completed: {row['title']}"
+            cur.execute(
+                """
+                INSERT INTO completed_wins (user_id, kind, title, win_text)
+                VALUES (%s, %s, %s, %s)
+                RETURNING id
+                """,
+                (user_id, row["kind"], row["title"], win_text),
+            )
+            win_id = cur.fetchone()["id"]
+
+            # Remove heavy item + embedding immediately to keep storage tiny
+            cur.execute("DELETE FROM items WHERE id = %s AND user_id = %s", (tid, user_id))
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = %s AND status = 'open' AND priority = 'primary'",
+                (user_id,),
+            )
+            primary_left = cur.fetchone()["cnt"]
+        conn.commit()
+
+    resp = {
+        "status": "completed",
+        "win_id": str(win_id),
+        "win_text": win_text,
+        "primary_left": primary_left,
+    }
+    if orphaned_tasks:
+        resp["moved_to_everyday"] = orphaned_tasks
+    if primary_left < 3:
+        resp["low_today_prompt"] = (
+            f"Today now has {primary_left} primary task(s). Ask owner if they want to promote a secondary task."
+        )
+    return resp
+
+
+def _handle_drop(
+    user_id: str,
+    item_id: str | None = None,
+    query: str | None = None,
+    kind: str | None = None,
+    when: str | None = None,
+) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            resolved = _resolve_target(cur, user_id, item_id=item_id, query=query, kind=kind)
+            if resolved["status"] != "ok":
+                return resolved
+            row = resolved["item"]
+            tid = row["id"]
+
+            # If dropping from Today specifically, demote to secondary instead of deleting
+            if row["kind"] == "task" and when and when.strip().lower() == "today":
+                cur.execute("UPDATE tasks SET priority = 'secondary' WHERE item_id = %s", (tid,))
+                conn.commit()
+                return {
+                    "status": "moved_to_secondary",
+                    "id": str(tid),
+                    "title": row["title"],
+                }
+
+            if row["kind"] == "goal":
+                cur.execute(
+                    "UPDATE tasks SET goal_id = NULL, bucket = 'everyday' WHERE goal_id = %s AND user_id = %s",
+                    (tid, user_id),
+                )
+            cur.execute("DELETE FROM items WHERE id = %s AND user_id = %s", (tid, user_id))
+        conn.commit()
+    return {"status": "dropped", "title": row["title"], "kind": row["kind"]}
+
+
+def _handle_split(
+    user_id: str,
+    item_id: str | None = None,
+    query: str | None = None,
+    show_steps: bool = True,
+) -> dict:
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            resolved = _resolve_target(cur, user_id, item_id=item_id, query=query, kind="task")
+            if resolved["status"] != "ok":
+                return resolved
+            row = resolved["item"]
+            tid = row["id"]
+
+            existing_steps = row["sub_steps"] or []
+            if not show_steps and existing_steps:
+                # Just return stored sub-steps
+                return {
+                    "status": "ok",
+                    "id": str(tid),
+                    "title": row["title"],
+                    "sub_steps": existing_steps,
+                }
+
+            if existing_steps and show_steps:
+                return {
+                    "status": "ok",
+                    "id": str(tid),
+                    "title": row["title"],
+                    "tiny_first_step": row["tiny_first_step"] or _default_tiny_first_step(row["title"]),
+                    "sub_steps": existing_steps,
+                }
+
+            try:
+                res = split_task_fast(row["title"], row["summary"], timeout_seconds=2.0)
+                tiny, steps = res.tiny_first_step, res.sub_steps
+                used_fallback = False
+            except Exception:
+                tiny, steps = _deterministic_split(row["title"])
+                used_fallback = True
+
+            cur.execute(
+                """
+                UPDATE tasks SET tiny_first_step = %s, sub_steps = %s
+                WHERE item_id = %s
+                """,
+                (tiny, Jsonb(steps), tid),
+            )
+            cur.execute("UPDATE items SET last_touched_at = NOW() WHERE id = %s", (tid,))
+        conn.commit()
+
+    return {
+        "status": "split",
+        "id": str(tid),
+        "title": row["title"],
+        "tiny_first_step": tiny,
+        "sub_steps": steps,
+        "used_fallback": used_fallback,
+    }
+
+
+def _handle_focus(
+    user_id: str, item_id: str | None = None, query: str | None = None
+) -> dict:
+    """Pick the single best task right now (or open a specific task) + tiny 2-min first step."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if item_id or query:
+                resolved = _resolve_target(cur, user_id, item_id=item_id, query=query)
+                if resolved["status"] != "ok":
+                    return resolved
+                row = resolved["item"]
+                cur.execute(
+                    "UPDATE items SET state = 'active', last_touched_at = NOW() WHERE id = %s",
+                    (row["id"],),
+                )
+                conn.commit()
+                tiny = row["tiny_first_step"] or _default_tiny_first_step(row["title"])
+                return {
+                    "status": "focused",
+                    "id": str(row["id"]),
+                    "title": row["title"],
+                    "kind": row["kind"],
+                    "tiny_first_step": tiny,
+                }
+
+            cur.execute(
+                """
+                SELECT i.id, i.title, i.summary, t.priority, t.bucket, t.tiny_first_step,
+                       d.due_at AS deadline_due_at
+                FROM tasks t
+                JOIN items i ON i.id = t.item_id
+                LEFT JOIN deadlines d ON d.item_id = t.deadline_id
+                WHERE t.user_id = %s AND t.status = 'open'
+                ORDER BY (t.priority = 'primary') DESC, d.due_at ASC NULLS LAST, i.created_at ASC
+                LIMIT 6
+                """,
+                (user_id,),
+            )
+            rows = cur.fetchall()
+            if not rows:
+                return {
+                    "status": "empty",
+                    "message": "No open tasks right now. Want to add one?",
+                }
+
+            candidates = [
+                {
+                    "id": str(r["id"]),
+                    "title": r["title"],
+                    "priority": r["priority"],
+                    "tiny_first_step": r["tiny_first_step"] or _default_tiny_first_step(r["title"]),
+                    "due": r["deadline_due_at"].isoformat() if r["deadline_due_at"] else None,
+                }
+                for r in rows
+            ]
+
+    time_str = _now_ist().strftime("%Y-%m-%d %H:%M IST")
+    try:
+        pick = pick_focus_fast(candidates, time_str, timeout_seconds=2.0)
+        chosen = next((c for c in candidates if c["id"] == pick.chosen_id), candidates[0])
+        return {
+            "status": "focused",
+            "id": chosen["id"],
+            "title": chosen["title"],
+            "tiny_first_step": pick.tiny_first_step,
+            "why": pick.why,
+            "used_fallback": False,
+        }
+    except Exception:
+        top = candidates[0]
+        return {
+            "status": "focused",
+            "id": top["id"],
+            "title": top["title"],
+            "tiny_first_step": top["tiny_first_step"],
+            "why": "Highest priority open task.",
+            "used_fallback": True,
+        }
+
+
+def _handle_suggest_today(user_id: str) -> dict:
+    snapshot = get_today_snapshot(user_id)
+    if not snapshot["low_today"]:
+        return {
+            "status": "ok",
+            "today": snapshot["primary_tasks"],
+            "open_deadlines": snapshot["open_deadlines"],
+            "missed_deadlines": snapshot["missed_deadlines"],
+            "message": f"Today has {snapshot['primary_count']} primary task(s).",
+        }
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.id, i.title, t.bucket, g.title AS goal_title
+                FROM tasks t
+                JOIN items i ON i.id = t.item_id
+                LEFT JOIN items g ON g.id = t.goal_id
+                WHERE t.user_id = %s AND t.status = 'open' AND t.priority = 'secondary'
+                ORDER BY i.created_at ASC
+                LIMIT 8
+                """,
+                (user_id,),
+            )
+            sec_rows = [
+                {
+                    "id": str(r["id"]),
+                    "title": r["title"],
+                    "tag": r["goal_title"] or "everyday",
+                }
+                for r in cur.fetchall()
+            ]
+
+    if not sec_rows:
+        return {
+            "status": "low_today",
+            "today": snapshot["primary_tasks"],
+            "suggested_promotions": [],
+            "message": (
+                f"Today has {snapshot['primary_count']} primary task(s) and no secondary tasks left. "
+                "Ask owner if they want to add a new task."
+            ),
+        }
+
+    needed = max(1, 3 - snapshot["primary_count"])
+    try:
+        sugg = suggest_today_fast(
+            snapshot["primary_count"], sec_rows, snapshot["open_deadlines"], timeout_seconds=2.0
+        )
+        picked = [s for s in sec_rows if s["id"] in sugg.suggested_ids] or sec_rows[:needed]
+        reason = sugg.reason
+        used_fallback = False
+    except Exception:
+        picked = sec_rows[:needed]
+        reason = "Top waiting secondary tasks to bring Today to at least 3."
+        used_fallback = True
+
+    return {
+        "status": "needs_approval",
+        "today": snapshot["primary_tasks"],
+        "suggested_promotions": picked,
+        "reason": reason,
+        "open_deadlines": snapshot["open_deadlines"],
+        "missed_deadlines": snapshot["missed_deadlines"],
+        "used_fallback": used_fallback,
+        "message": "Ask owner to confirm promoting these secondary tasks to Today (primary).",
+    }
+
+
+def _handle_approve_today(
+    user_id: str, item_id: str | None = None, query: str | None = None
+) -> dict:
+    promoted: list[dict] = []
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            if item_id:
+                for part in [p.strip() for p in item_id.split(",") if p.strip()]:
+                    res = _resolve_target(cur, user_id, item_id=part, kind="task")
+                    if res["status"] == "ok":
+                        tid = res["item"]["id"]
+                        cur.execute("UPDATE tasks SET priority = 'primary' WHERE item_id = %s", (tid,))
+                        promoted.append({"id": str(tid), "title": res["item"]["title"]})
+            elif query:
+                for part in [p.strip() for p in query.split(",") if p.strip()]:
+                    res = _resolve_target(cur, user_id, query=part, kind="task")
+                    if res["status"] == "ok":
+                        tid = res["item"]["id"]
+                        cur.execute("UPDATE tasks SET priority = 'primary' WHERE item_id = %s", (tid,))
+                        promoted.append({"id": str(tid), "title": res["item"]["title"]})
+                    elif res["status"] == "ambiguous":
+                        return res
+            else:
+                # Auto-promote enough oldest secondary tasks to reach 3 primary
+                cur.execute(
+                    "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = %s AND status = 'open' AND priority = 'primary'",
+                    (user_id,),
+                )
+                curr = cur.fetchone()["cnt"]
+                needed = max(1, 3 - curr)
+                cur.execute(
+                    """
+                    SELECT t.item_id, i.title FROM tasks t
+                    JOIN items i ON i.id = t.item_id
+                    WHERE t.user_id = %s AND t.status = 'open' AND t.priority = 'secondary'
+                    ORDER BY i.created_at ASC
+                    LIMIT %s
+                    """,
+                    (user_id, needed),
+                )
+                for r in cur.fetchall():
+                    cur.execute("UPDATE tasks SET priority = 'primary' WHERE item_id = %s", (r["item_id"],))
+                    promoted.append({"id": str(r["item_id"]), "title": r["title"]})
+        conn.commit()
+
+    snapshot = get_today_snapshot(user_id)
+    return {
+        "status": "approved",
+        "promoted": promoted,
+        "today": snapshot["primary_tasks"],
+    }
+
+
+def _handle_set_ping(
+    user_id: str,
+    item_id: str | None = None,
+    query: str | None = None,
+    due_at: str | None = None,
+    when: str | None = None,
+) -> dict:
+    parsed = parse_ist_datetime(due_at or when, default_hour=10)
+    if not parsed:
+        return {"status": "needs_info", "message": "Please provide a valid date/time for the ping."}
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            resolved = _resolve_target(cur, user_id, item_id=item_id, query=query)
+            if resolved["status"] != "ok":
+                return resolved
+            row = resolved["item"]
+            tid = row["id"]
+
+            if row["kind"] == "deadline":
+                cur.execute("UPDATE deadlines SET ping_at = %s WHERE item_id = %s", (parsed, tid))
+            elif row["kind"] == "task":
+                cur.execute("UPDATE tasks SET ping_at = %s WHERE item_id = %s", (parsed, tid))
+            else:
+                cur.execute(
+                    "UPDATE items SET next_resurface_at = %s, state = 'active' WHERE id = %s",
+                    (parsed, tid),
+                )
+            cur.execute("UPDATE items SET last_touched_at = NOW() WHERE id = %s", (tid,))
+        conn.commit()
+    return {
+        "status": "ping_set",
+        "id": str(tid),
+        "title": row["title"],
+        "ping_at": parsed.strftime("%Y-%m-%d %H:%M IST"),
+    }
+
+
+def execute_plan_action(
+    action: str,
+    item_id: str | None = None,
+    query: str | None = None,
+    title: str | None = None,
+    kind: str | None = None,
+    goal_tag: str | None = None,
+    priority: str | None = None,
+    due_at: str | None = None,
+    when: str | None = None,
+    importance: str = "normal",
+    size: str = "medium",
+    estimated_minutes: int | None = None,
+    summary: str | None = None,
+    state: str | None = None,
+    proposal_id: str | None = None,
+) -> dict:
+    """Route manage_plan actions cleanly."""
+    user_id = get_settings().owner_user_id
+    act = (action or "").strip().lower()
+
+    if act == "add":
+        return _handle_add(
+            user_id=user_id,
+            title=title or query or "",
+            kind=kind or "task",
+            goal_tag=goal_tag,
+            priority=priority,
+            due_at=due_at or when,
+            importance=importance,
+            size=size,
+            estimated_minutes=estimated_minutes,
+            summary=summary or "",
+        )
+    if act == "update":
+        return _handle_update(
+            user_id=user_id,
+            item_id=item_id,
+            query=query,
+            kind=kind,
+            title=title,
+            summary=summary,
+            priority=priority,
+            goal_tag=goal_tag,
+            due_at=due_at or when,
+            state=state,
+            proposal_id=proposal_id,
+        )
+    if act == "complete":
+        return _handle_complete(user_id=user_id, item_id=item_id, query=query or title, kind=kind)
+    if act == "drop":
+        return _handle_drop(
+            user_id=user_id, item_id=item_id, query=query or title, kind=kind, when=when
+        )
+    if act == "split":
+        return _handle_split(user_id=user_id, item_id=item_id, query=query or title, show_steps=True)
+    if act == "show_substeps":
+        return _handle_split(user_id=user_id, item_id=item_id, query=query or title, show_steps=True)
+    if act in ("focus", "next_step"):
+        return _handle_focus(user_id=user_id, item_id=item_id, query=query or title)
+    if act == "suggest_today":
+        return _handle_suggest_today(user_id=user_id)
+    if act == "approve_today":
+        return _handle_approve_today(user_id=user_id, item_id=item_id, query=query or title)
+    if act in ("set_ping", "set_reminder"):
+        return _handle_set_ping(
+            user_id=user_id, item_id=item_id, query=query or title, due_at=due_at, when=when
+        )
+    return {
+        "status": "error",
+        "message": (
+            f"Unknown action '{action}'. Use one of: add, update, complete, drop, "
+            "split, show_substeps, focus, suggest_today, approve_today, set_ping."
+        ),
+    }

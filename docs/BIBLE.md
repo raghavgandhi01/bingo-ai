@@ -6,19 +6,20 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 3 — Complete; Ready for Phase 4 — Planning and progress
-- **Current Step:** Phase 3.7 Complete (Groq `openai/gpt-oss-120b` + Gemini Embedding 2 768-dim connected, background inbox worker, hybrid meaning+keyword search, duplicate proposals, `get_item`, `log_session` + threads, real `get_briefing`).
-- **What works:** 5 MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `log_session`), instant `capture` with background Groq sorting, 768-dim `gemini-embedding-2` meaning search (active first, then inactive), duplicate merge proposals, and 30-min idle session fallback.
-- **What is broken / missing:** Full Deadlines/Goals/Today/Tasks management (`manage_plan`) comes in Phase 4; Google Drive backup/compression in Phases 5 & 7; Telegram reminders in Phase 6.
+- **Current Phase:** Phase 4 — Built & Verified (Voice check Step 4.4 ready); Next: Phase 5 — Lifecycle and safety copy
+- **Current Step:** Phase 4.1–4.9 Complete (`manage_plan` with 10 actions, Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 3-day Dump/Research cycle, Base Layer).
+- **What works:** 6 MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`), all `primary` tasks in Today, `<3` low-Today prompt, 2-second Groq fast helpers (`reasoning_effort='low'` on `120b`), deterministic fallbacks, plan version snapshots, 1-line Completed Wins, and 7/7 unit tests + full live Neon integration test.
+- **What is broken / missing:** Ready for owner's ~20 voice test prompts on `manage_plan` (Step 4.4 — split out `plan_assist` only if needed); `forget` tool and Google Drive backups come in Phase 5; Telegram reminders/6h checks come in Phase 6.
 
 ---
 
 ## 2. Next step
 
-Start **Phase 4: Planning and progress**:
-1. Build Deadlines, Goals, Today, and Tasks (including the "Everyday" bucket, sub-steps, size, first step, snooze count, firmness).
-2. Implement `manage_plan` (with all actions + English/Hinglish/Hindi synonyms) and test ~20 voice requests (split off `plan_assist` if needed).
-3. Add plan version history (keep old core on plan change), Dump/Research overlap + "bring back on" date, base layer CRUD, and ask owner about open decision 12.
+1. Owner runs quick voice test on `manage_plan` actions in Gemini Live (if Gemini garbles `focus` / `suggest_today`, split them out into `plan_assist`).
+2. Start **Phase 5: Lifecycle and safety copy**:
+   - Build `forget` tool (permanent delete after 1 confirmation).
+   - Set up Google Drive access (click-by-click) + nightly full database backup & restore test.
+   - Add nightly storage diet / `dormant` check + log pruning + 70% DB storage alert.
 
 ---
 
@@ -34,10 +35,11 @@ Start **Phase 4: Planning and progress**:
 - `app/db.py` — Opens PostgreSQL connections and applies `schema.sql` idempotently.
 - `app/models.py` — Pydantic request/response models (`HealthResponse`, `ItemCreate`, `ItemResponse`).
 - `app/schema.sql` — PostgreSQL + `pgvector` schema (`items`, `inbox`, `links`, `settings`, `job_log`).
-- `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing`, `capture`, `search`, `get_item`, `log_session`) with `ToolAnnotations` and English/Hinglish/Hindi triggers.
-- `app/ai_clients.py` — Groq (`openai/gpt-oss-120b`) strict JSON classifier/summarizer + Gemini Embedding 2 (`gemini-embedding-2`, 768-dim) client.
-- `app/worker.py` — Background inbox processor, `pgvector` duplicate proposal detector, and 30-minute idle session closer.
-- `app/search_service.py` — Hybrid meaning + exact-word search (active items first, then inactive, inbox, and threads).
+- `app/mcp_server.py` — `FastMCP` StreamableHTTP tool server (`get_briefing`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with `ToolAnnotations` and English/Hinglish/Hindi triggers.
+- `app/ai_clients.py` — Groq (`openai/gpt-oss-120b`, `reasoning_effort='low'`) classifier, summarizer, and 2-second planning helpers + Gemini Embedding 2 (`gemini-embedding-2`, 768-dim) client.
+- `app/planning_service.py` — Planning & Progress engine (Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 2s Groq fallbacks, Base Layer).
+- `app/worker.py` — Background inbox processor (also creates structured task/deadline/goal rows & base facts), duplicate proposal detector, and 30-minute idle session closer.
+- `app/search_service.py` — Hybrid meaning + exact-word search (active items first, then dormant, completed wins, inbox, and threads).
 - `app/oauth.py` — Stateless single-owner OAuth 2.0 + PKCE endpoints for Gemini Custom Apps.
 - `app/main.py` — FastAPI app with Bearer/JWT auth middleware, OAuth routes, REST endpoints (`/health`, `/items`, `/cron/idle-sessions`), and mounted `/mcp` server.
 - `tests/test_api.py` — Automated pytest suite for auth refusal and item save/read.
@@ -99,7 +101,12 @@ Start **Phase 4: Planning and progress**:
 
 Defined in `app/schema.sql` (PostgreSQL + `pgvector`). RLS is intentionally omitted per owner decision (2026-12-11), while `user_id` is included on every table.
 
-- **`items`**: Main memory table. Fields: `id` (UUID), `user_id`, `department`, `kind`, `title`, `summary`, `content`, `state` (`active`/`inactive`), `created_at`, `last_touched_at`, `source_session_id`, `tags`, `labels`, `embedding` (`vector(768)`), `compressed` (bool), `drive_file_id`, `metadata` (JSONB).
+- **`items`**: Main memory table. Fields: `id` (UUID), `user_id`, `department`, `kind`, `title`, `summary`, `content`, `state` (`active`/`inactive`/`dormant`), `created_at`, `last_touched_at`, `source_session_id`, `tags`, `labels`, `embedding` (`vector(768)`), `compressed` (bool), `drive_file_id`, `next_resurface_at` (3-day cyclic bring-back for Dump/Research), `metadata` (JSONB).
+- **`deadlines`**: Hard due dates. Fields: `item_id` (PK/FK), `user_id`, `due_at`, `status` (`open`/`done`/`missed`), `importance`, `ping_at`.
+- **`goals`**: Active aims (no horizon). Fields: `item_id` (PK/FK), `user_id`, `description`, `status` (`active`/`done`/`dropped`).
+- **`tasks`**: Actionable items. Fields: `item_id` (PK/FK), `user_id`, `goal_id`, `deadline_id`, `bucket` (`goal`/`everyday`), `priority` (`primary`/`secondary`), `status`, `size`, `estimated_minutes`, `tiny_first_step`, `sub_steps` (JSONB, hidden until asked), `ping_at`.
+- **`plan_versions`**: Old plan snapshots when a goal/task plan changes. Fields: `id`, `user_id`, `item_id`, `version_num`, `old_core`, `change_reason`, `created_at`.
+- **`completed_wins`**: Lean 1-line ego-boost records kept after clearing finished tasks/deadlines/goals. Fields: `id`, `user_id`, `kind`, `title`, `win_text`, `completed_at`.
 - **`inbox`**: Raw input queue before background processing. Fields: `id`, `user_id`, `raw_text`, `source`, `status` (`new`/`processed`/`failed`), `error_message`, `item_id`, `created_at`, `processed_at`.
 - **`links`**: Connections between items. Fields: `id`, `user_id`, `from_item_id`, `to_item_id`, `reason`, `created_at`.
 - **`settings`**: Key-value JSONB settings per `user_id`. Fields: `user_id`, `key`, `value`, `updated_at`.
@@ -121,7 +128,7 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 | `capture` | Instantly saves raw input (thoughts, tangents, research findings) to inbox; sorted in background | Automatic (Gemini calls for anything worth keeping) |
 | `search` | Finds items by meaning and exact words (active first, then inactive) | Automatic (Gemini calls before saying "I don't know") |
 | `get_item` | Opens one full item by id; counts as "selected" to reactivate inactive items | Automatic (Gemini calls when using a search result) |
-| `manage_plan` | Single tool with `action`: `add`, `update`, `complete`, `drop`, `snooze`, `split`, `set_reminder`, `suggest_today`, `approve_today`, `next_step` | Automatic on natural requests (approving Today asks owner) |
+| `manage_plan` | Single planner tool with `action`: `add`, `update`, `complete`, `drop`, `split`, `show_substeps`, `focus`, `suggest_today`, `approve_today`, `set_ping` | Automatic on planning requests (approving Today asks owner) |
 | `log_session` | Saves short chat recap: title, key points, decisions, open items (server writes fallback after 30m idle) | Semi-automatic (on wrap-up or "log this session") |
 | `forget` | Permanent delete from DB (and later Drive) | Manual confirmation required before deleting |
 
@@ -141,18 +148,18 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 ### Owner-changeable settings (defaults from ROADMAP.md Section 3)
 | # | Setting | Default | Current value |
 |---|---|---|---|
-| 1 | How a task gets into Today | System suggests, owner approves | Default |
+| 1 | How a task gets into Today | All `primary` tasks show in Today; if <3, suggest `secondary` promotions | Approved (2026-12-12) |
 | 2 | Auto-save vs confirm | Save raw at once; ask before delete/merge | Default |
-| 3 | Reminder pushiness | Ladder in Phase 6 | Default |
-| 4 | Task splitting | Auto for tasks > ~30 min (toggleable) | Default |
+| 3 | Reminder cadence | 6h low-Today check + 3-day Dump/Research cycle (no snooze count/pushiness) | Approved (2026-12-12) |
+| 4 | Task splitting | Sub-steps hidden until asked; tiny first step only on focus/open | Approved (2026-12-12) |
 | 5 | Capture by replying to Telegram bot | Yes | Default |
 | 6 | Dump/Research overlap | One item with both labels | Default |
 | 7 | Owner facts, people, session history | Shared base layer | Default |
 | 8 | Quiet hours and time zone | No reminders 22:00–08:00 (ask owner) | Country: India, TZ: IST (+05:30), Quiet hours: None, Daily brief: 3x/day |
 | 9 | What "forget" means | Permanent delete from DB + Drive after 1 confirmation | Default |
-| 10 | Completed items | Marked done, then 7-day rule | Default |
-| 11 | "Tied to the system" | Linked to open Deadline, Goal, or Today entry | Default |
-| 12 | Keep open tasks active until done | OFF (ask owner in Phase 4) | OFF |
+| 10 | Completed items | Cleared from active lists; 1-line `completed_wins` entry kept | Approved (2026-12-12) |
+| 11 | "Tied to the system" | Goal tag or `everyday`, plus `primary`/`secondary` | Approved (2026-12-12) |
+| 12 | 7-day auto-inactive rule | Replaced: active tasks never auto-expire; Dump/Research use `dormant` + 3-day cycle | Approved (2026-12-12) |
 
 ---
 
@@ -166,8 +173,8 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 
 ## 10. Test results
 
-- **2026-12-11 (Phase 3 unit tests, `pytest -v`):** 5/5 passed in 1.18s (auth refusal, REST item save/read, MCP 5-tool list + OAuth PKCE flow, invalid Groq fallback to `dump`).
-- **2026-12-11 (Phase 3 live Neon + Groq 120B + Gemini Embedding 2 test):** Inbox item processed in 14.68s in background (`openai/gpt-oss-120b` -> `planning`); meaning search for `"database assignment"` returned `"Submit DBMS project report"` (score `0.671`).
+- **2026-12-12 (Phase 4 unit tests, `pytest -v`):** 7/7 passed in 1.01s (auth refusal, REST item save/read, MCP 6-tool list + OAuth PKCE + `manage_plan`, invalid Groq fallback, IST date parser, deterministic split fallback).
+- **2026-12-12 (Phase 4 live Neon + Groq 120B integration test):** Goal + Deadline + Primary/Secondary Tasks created; `suggest_today` (2.34s, fallback=False), `approve_today`, `focus` (1.57s, fallback=False), `split` (2.01s, fallback=False), `plan_versions` snapshot on Goal plan change, Deadline replacement, and Goal completion -> 1-line `completed_wins` + child task moved to `everyday` all passed.
 - **2026-12-11 (Live Neon + Render integration test):**
   - `GET /health` without token: `401` (0.67s)
   - `GET /health` with wrong token: `401`

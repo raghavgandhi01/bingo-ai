@@ -32,18 +32,18 @@ Your job: build it **one small step at a time**, test each step, and document ev
 
 Do not change these without asking the owner.
 
-1. **Five departments**, each item tagged **active** or **inactive**:
-   - **Planning:** Deadlines, Goals, Today (one department).
-   - **Progress:** individual ongoing tasks, tied to goals or deadlines when they have them.
-   - **Research:** topics and findings, with sources.
-   - **Dump:** raw ideas. Dump and Research items can overlap.
-   - **Dynamic:** manages reminders, snoozes, "bring this back later" dates, routines.
+1. **Five departments**, each item tagged **active** or **dormant** (for Dump/Research):
+   - **Planning:** Deadlines, Goals, Today (one department; Today shows all open `primary` tasks).
+   - **Progress:** individual tasks, tagged to a Goal or `everyday`, plus `primary` or `secondary`.
+   - **Research:** topics and findings, with sources (3-day cyclic bring-back unless forgotten or `dormant`).
+   - **Dump:** raw ideas (3-day cyclic bring-back unless forgotten or `dormant`). Dump and Research items can overlap.
+   - **Dynamic:** manages follow-up pings, 6-hour low-Today checks (< 3 primary tasks), 3-day bring-back cycles, routines.
 2. **Sessions** are stored as short, precise summaries of important points only. Sessions on the same subject are grouped into a **thread** with a running summary.
-3. **Recall order:** search **active** items first. If nothing matches well, search **inactive** items.
+3. **Recall order:** search **active** items first. If nothing matches well, search **dormant** items and **completed wins**.
 4. **Search** works on meaning plus exact words, and must feel fast.
-5. **Inactivity rule:** an item **not touched for 7 days** and **not tied to the Deadlines/Goals/Today system** becomes inactive. Items tied to that system stay active.
-6. **Reactivation:** an inactive item becomes active again when it is **selected** after a search. "Selected" means opened with `get_item` or acted on with `manage_plan`. The server cannot see Gemini's replies, so it cannot detect anything else.
-7. **Compression:** items that go inactive are compressed without losing important information. The original goes to Google Drive first.
+5. **Lifecycle rule (updated 2026-12-12):** Open tasks (`primary`/`secondary`), Goals, and Deadlines stay active until completed or dropped. Dump/Research items cycle every **3 days** until forgotten or marked **dormant**.
+6. **Reactivation:** a `dormant` item becomes active again when **selected** after a search (`get_item` or `manage_plan`). The server cannot see Gemini's replies, so it cannot detect anything else.
+7. **Compression:** `dormant` items are compressed without losing important information. The original goes to Google Drive first. Completed items shrink to a tiny 1-line win (`"Completed: <title>"`).
 8. **Changes:** a moved deadline is **replaced**. A changed plan keeps a **small core of the old plan**.
 9. **Forgetting:** only when the owner says so.
 10. **Groq works throughout the conversation and again afterward.**
@@ -70,18 +70,18 @@ Build each as a **setting** the owner can change. Do not hard-code. Use the defa
 
 | # | Question | Default |
 |---|---|---|
-| 1 | How does a task get into Today? | System suggests, owner approves |
+| 1 | How does a task get into Today? | All `primary` tasks show in Today. If < 3 `primary` tasks, system suggests `secondary` tasks and owner approves |
 | 2 | What is saved automatically? | Everything the owner says is saved raw at once. Deleting or merging always asks first |
-| 3 | Reminder pushiness | Ladder in Phase 6 |
-| 4 | Task splitting | Automatic for tasks over about 30 minutes, can be switched off |
+| 3 | Reminder cadence | 6-hour low-Today check (< 3 primary) + 3-day Dump/Research cycle (no per-item snooze count/pushiness) |
+| 4 | Task splitting | Sub-steps hidden until asked; tiny first step shown only when focusing/opening one task |
 | 5 | Capture by replying to the Telegram bot | Yes |
 | 6 | Dump/Research overlap | One item with both labels. Never two copies |
 | 7 | Facts about the owner, people, session history | A shared base layer outside the five departments |
-| 8 | Quiet hours and time zone | Ask the owner. Default: no reminders from 22:00 to 08:00 |
+| 8 | Quiet hours and time zone | India IST (`+05:30`), no quiet hours, daily brief 3x/day (owner-approved) |
 | 9 | What "forget" means | Permanent delete from the database and Drive, after one confirmation |
-| 10 | Completed items | Marked done, then follow the 7-day rule |
-| 11 | "Tied to the system" means | Linked to a Deadline, Goal or Today entry that is still open |
-| 12 | Open tasks with no goal, untouched for 7 days | **Follow the locked rule (they go inactive).** Build a setting "keep open tasks active until done", default **OFF**. Ask the owner in Phase 4 |
+| 10 | Completed items | Cleared from active lists + heavy data removed; 1-line `"Completed: <title>"` win kept for ego boost |
+| 11 | "Tied to the system" means | Linked to a Goal or `everyday`, plus `primary` or `secondary` |
+| 12 | Open tasks untouched for 7 days | Stay active (`primary` in Today, `secondary` in backlog; no 7-day auto-expiry) — updated 2026-12-12 |
 
 ---
 
@@ -187,11 +187,12 @@ Choose a simple structure and document it. These must exist.
 **Department details:**
 
 - **Deadlines:** due date and time, status (open, done, missed), importance.
-- **Goals:** description, horizon, status.
-- **Today:** one list per date. Each entry points to a task, deadline, or goal. Status: suggested, approved, done, dropped.
-- **Tasks:** status, size, a tiny first step, optional parent task, optional link to a Goal or Deadline, times snoozed, firmness. Errands go in "Everyday."
-- **Research:** topics, and findings with source links, date found, confidence.
-- **Dump:** idea text, optional "bring back on" date.
+- **Goals:** description, status (no short/med/long horizon).
+- **Today:** shows all open `primary` tasks (clean titles only) + due/missed deadlines. Suggests promotions if `< 3` `primary` tasks.
+- **Tasks:** status, size, a tiny first step (shown on focus/open only), sub-steps (shown only when asked), Goal link or `"Everyday"`, priority (`primary` or `secondary`). No snooze count or per-item pushiness.
+- **Completed Wins:** 1-line `"Completed: <title>"` ego-boost record kept when tasks/deadlines/goals finish.
+- **Research:** topics, and findings with source links, date found, confidence, 3-day cyclic bring-back unless `dormant`.
+- **Dump:** idea text, default 3-day cyclic bring-back date unless `dormant`.
 
 ---
 
@@ -205,7 +206,7 @@ Start with these 7. Each must have a short, unmistakable description, because Ge
 | `capture` | Saves anything the owner said or found (thoughts, tangents, research findings). Instant. Sorted afterward |
 | `search` | Finds items by meaning and exact words. Active first, then inactive |
 | `get_item` | Opens one full item by id. Counts as "selected" for reactivation |
-| `manage_plan` | One tool with an `action`: add, update, complete, drop, snooze, split, set_reminder, suggest_today, approve_today, next_step |
+| `manage_plan` | One tool with an `action`: add, update, complete, drop, split, show_substeps, focus, suggest_today, approve_today, set_ping |
 | `log_session` | Gemini sends a short recap of the conversation: title, key points, decisions, open items |
 | `forget` | Permanent delete after confirmation |
 
@@ -305,15 +306,15 @@ Each phase has: **Plain summary**, **Steps**, **Done when**, **Stop and ask**.
 
 **Steps:**
 
-4.1 Deadlines and Goals, with the fields in section 7.
-4.2 Today: entries with status suggested, approved, done, dropped.
-4.3 Tasks, including the "Everyday" bucket, optional links, sub-steps, size, first step, snooze count, and firmness.
-4.4 Build `manage_plan` with all its actions. Then test it by voice with about 20 spoken requests covering every action. If Gemini misses or garbles options, move the read-only actions (`next_step`, `suggest_today`) into a separate small tool called `plan_assist`, and record the change in the Bible and DECISIONS.md.
+4.1 Deadlines and Goals (no horizon labels), with completion creating 1-line `completed_wins` and clearing active items.
+4.2 Today: shows ALL open `primary` tasks cleanly (titles + goal/everyday tag only); prompts to promote `secondary` tasks if `< 3` `primary` tasks.
+4.3 Tasks: Goal tag or `"Everyday"` bucket, `primary` or `secondary` priority, size, tiny first step (shown only on `focus`/`get_item`), sub-steps (shown only when asked via `show_substeps`). No snooze count or per-item firmness.
+4.4 Build `manage_plan` with all 10 actions (`add`, `update`, `complete`, `drop`, `split`, `show_substeps`, `focus`, `suggest_today`, `approve_today`, `set_ping`) and rich English/Hinglish/Hindi synonyms. Then test it by voice with about 20 spoken requests covering every action. If Gemini misses or garbles options, move the read-only/assist actions (`focus`, `suggest_today`) into a separate small tool called `plan_assist`, and record the change in the Bible and DECISIONS.md.
 4.5 Plan changes: replace a moved deadline. When a plan changes, keep a short old core.
-4.6 `next_step`: the one best thing to do now. `suggest_today`: propose Today, and only the owner can approve it.
-4.7 Dump and Research with overlapping labels. Add the "bring back on" date for Dump.
+4.6 `focus`: the one best thing to do now (with tiny first step). `suggest_today`: propose `secondary` -> `primary` promotions if `< 3` primary tasks, and only the owner approves.
+4.7 Dump and Research with overlapping labels. Default 3-day cyclic bring-back date unless `dormant` or forgotten.
 4.8 The base layer: facts about the owner, rules, people.
-4.9 Ask the owner about open decision 12. Record the answer.
+4.9 Record owner's approved lifecycle & storage design (done 2026-12-12).
 
 **Done when:** the owner can add a deadline by voice, see Today, get a next step, and change a plan with the old core kept.
 
@@ -324,13 +325,13 @@ Each phase has: **Plain summary**, **Steps**, **Done when**, **Stop and ask**.
 **Steps:**
 
 5.1 Make sure every use or edit updates the last-touched time.
-5.2 Nightly sweep, exactly per the locked rule. Respect the setting from open decision 12.
-5.3 Reactivation on selection: only when the item is opened with `get_item` or acted on with `manage_plan`. Do not try to detect whether Gemini mentioned an item in its reply. The server cannot see that.
-5.4 `forget`: one confirmation, then permanent removal of the item and its links.
+5.2 Nightly storage diet & lifecycle sweep: keep `primary`/`secondary` tasks active, keep completed items shrunk to 1-line `completed_wins`, and check `dormant` Dump/Research items for Phase 7 compression.
+5.3 Reactivation on selection: a `dormant` item wakes up only when opened with `get_item` or acted on with `manage_plan`. Do not try to detect whether Gemini mentioned an item in its reply. The server cannot see that.
+5.4 `forget`: one confirmation, then permanent removal of the item (and any win/links).
 5.5 Give the owner click-by-click steps to set up Google Drive access. This is the most tedious setup in the project, so go one small step at a time. Then build the nightly backup of the whole database to Drive. **Test restoring it.**
 5.6 Prune old job logs. Add an alert when the free database is 70% full.
 
-**Done when:** tests using fake dates show items going inactive, tied items staying active, selected items waking up, and a successful restore from Drive.
+**Done when:** tests confirm active tasks stay active, `dormant` items wake on selection, completed items stay as 1-line wins, and a restore from Drive succeeds.
 
 ### Phase 6: Reminders and proactivity
 
@@ -342,15 +343,13 @@ Each phase has: **Plain summary**, **Steps**, **Done when**, **Stop and ask**.
 6.2 Scheduler every 5 minutes. Record what was sent so nothing fires twice. Cancel reminders for completed items.
 6.3 Reminders (default, owner can adjust):
 - Deadlines: 7 days, 3 days, 1 day, morning of, 1 hour before.
-- Ignored: repeat at most once per 3 waking hours, up to 3 times.
-- After 3 ignores, drop to one gentle daily mention.
-- Snooze: 1 hour, tomorrow, 3 days.
-- Firmness per item: gentle, normal, firm.
-6.4 Handle time zone, daylight saving, and quiet hours.
-6.5 Daily brief each morning: at most 3 or 4 items. Today's suggested list, the nearest deadline, one resurfaced idea.
+- Low Today check: every 6 hours, ask owner if `< 3` `primary` tasks are in Today.
+- No per-item snooze count or pushiness levels.
+6.4 Handle time zone (IST `+05:30`), with quiet hours off by default (configurable setting).
+6.5 Daily brief 3x/day: Today's `primary` tasks, nearest deadline, 1–2 cyclic Dump/Research items.
 6.6 Replying to the bot saves the message to the inbox.
-6.7 Missed tasks are quietly rescheduled with gentle wording. Missed **deadlines** are never moved silently. They are flagged, and the owner decides.
-6.8 Resurface Dump items on their "bring back" date.
+6.7 Missed tasks are handled cleanly without guilt. Missed **deadlines** are never moved silently. They are flagged, and the owner decides.
+6.8 Resurface Dump and Research items on their default 3-day cyclic bring-back schedule (unless `dormant` or forgotten).
 6.9 Retry failed Telegram sends, then log them.
 
 **Done when:** a test deadline triggers the full ladder, snooze works, quiet hours are respected, and the brief arrives on time.
@@ -406,7 +405,7 @@ At the end of each phase, send the owner this in plain words:
 - [ ] Capture works with one sentence and never loses data
 - [ ] A topic from a past chat can be recalled by meaning
 - [ ] Deadlines, Goals, Today and tasks work
-- [ ] The 7-day rule, reactivation, and forgetting work
+- [ ] Primary/secondary Today, 1-line completed wins, `dormant` lifecycle, and forgetting work
 - [ ] Compression works with no lost facts, and originals can be restored
 - [ ] Telegram reminders, snooze, brief, and capture work
 - [ ] Nightly backup works and a restore has been tested

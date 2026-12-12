@@ -125,3 +125,72 @@ CREATE TABLE IF NOT EXISTS duplicate_proposals (
 );
 
 CREATE INDEX IF NOT EXISTS idx_dup_proposals_user_status ON duplicate_proposals (user_id, status);
+
+-- Phase 4 tables & lifecycle upgrades: deadlines, goals, tasks, plan_versions, completed_wins
+
+ALTER TABLE items DROP CONSTRAINT IF EXISTS items_state_check;
+ALTER TABLE items ADD CONSTRAINT items_state_check CHECK (state IN ('active', 'inactive', 'dormant'));
+ALTER TABLE items ADD COLUMN IF NOT EXISTS next_resurface_at TIMESTAMPTZ NULL;
+
+CREATE INDEX IF NOT EXISTS idx_items_resurface ON items (user_id, department, state, next_resurface_at);
+
+CREATE TABLE IF NOT EXISTS deadlines (
+    item_id UUID PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    due_at TIMESTAMPTZ NOT NULL,
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'missed')),
+    importance TEXT NOT NULL DEFAULT 'normal' CHECK (importance IN ('low', 'normal', 'high', 'critical')),
+    ping_at TIMESTAMPTZ NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_deadlines_user_due ON deadlines (user_id, status, due_at);
+
+CREATE TABLE IF NOT EXISTS goals (
+    item_id UUID PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    description TEXT NOT NULL DEFAULT '',
+    status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'done', 'dropped'))
+);
+
+CREATE INDEX IF NOT EXISTS idx_goals_user_status ON goals (user_id, status);
+
+CREATE TABLE IF NOT EXISTS tasks (
+    item_id UUID PRIMARY KEY REFERENCES items(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    goal_id UUID NULL REFERENCES items(id) ON DELETE SET NULL,
+    deadline_id UUID NULL REFERENCES items(id) ON DELETE SET NULL,
+    bucket TEXT NOT NULL DEFAULT 'everyday' CHECK (bucket IN ('goal', 'everyday')),
+    priority TEXT NOT NULL DEFAULT 'secondary' CHECK (priority IN ('primary', 'secondary')),
+    status TEXT NOT NULL DEFAULT 'open' CHECK (status IN ('open', 'done', 'dropped')),
+    size TEXT NOT NULL DEFAULT 'medium' CHECK (size IN ('tiny', 'small', 'medium', 'large')),
+    estimated_minutes INT NULL,
+    tiny_first_step TEXT NOT NULL DEFAULT '',
+    sub_steps JSONB NOT NULL DEFAULT '[]'::jsonb,
+    ping_at TIMESTAMPTZ NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_tasks_user_priority ON tasks (user_id, status, priority);
+CREATE INDEX IF NOT EXISTS idx_tasks_goal ON tasks (goal_id);
+
+CREATE TABLE IF NOT EXISTS plan_versions (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    item_id UUID NOT NULL REFERENCES items(id) ON DELETE CASCADE,
+    version_num INT NOT NULL,
+    old_core TEXT NOT NULL,
+    change_reason TEXT NOT NULL DEFAULT '',
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_plan_versions_item ON plan_versions (item_id, version_num DESC);
+
+CREATE TABLE IF NOT EXISTS completed_wins (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    kind TEXT NOT NULL,
+    title TEXT NOT NULL,
+    win_text TEXT NOT NULL,
+    completed_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_completed_wins_user ON completed_wins (user_id, completed_at DESC);

@@ -1,6 +1,7 @@
-"""Background inbox worker, duplicate detector, and idle session closer (Phase 3)."""
+"""Background inbox worker, duplicate detector, and idle session closer (Phase 4)."""
 
 import threading
+from datetime import datetime, timedelta, timezone
 from uuid import UUID
 from psycopg.types.json import Jsonb
 
@@ -11,6 +12,12 @@ from app.ai_clients import (
 )
 from app.config import get_settings
 from app.db import get_connection
+from app.planning_service import (
+    _auto_split_background,
+    _default_tiny_first_step,
+    _resolve_goal,
+    parse_ist_datetime,
+)
 
 
 def _vector_literal(vec: list[float] | None) -> str | None:
@@ -76,7 +83,7 @@ def _check_duplicates(
 
 
 def process_inbox_item(inbox_id: UUID) -> bool:
-    """Process one inbox row: classify with Groq, embed, save item, and propose duplicates."""
+    """Process one inbox row: classify with Groq, embed, save item + structured planning row."""
     settings = get_settings()
     with get_connection() as conn:
         with conn.cursor() as cur:
@@ -106,6 +113,17 @@ def process_inbox_item(inbox_id: UUID) -> bool:
     vec = embed_text(embed_input)
     vec_str = _vector_literal(vec)
 
+    # Ensure single item with overlapping labels when appropriate (never two copies)
+    labels = list(dict.fromkeys(classified.labels))
+    if classified.department in ("dump", "research") and classified.department not in labels:
+        labels.append(classified.department)
+
+    resurface_at = (
+        datetime.now(timezone.utc) + timedelta(days=3)
+        if classified.department in ("dump", "research") or any(l in ("dump", "research") for l in labels)
+        else None
+    )
+
     metadata: dict = {}
     if classified.due_date:
         metadata["due_date"] = classified.due_date
@@ -117,15 +135,17 @@ def process_inbox_item(inbox_id: UUID) -> bool:
         metadata["needs_review"] = True
         metadata["validation_error"] = validation_error[:300]
 
+    parsed_due = parse_ist_datetime(classified.due_date, default_hour=18)
+
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
                 INSERT INTO items (
                     user_id, department, kind, title, summary, content,
-                    tags, labels, embedding, metadata
+                    tags, labels, embedding, next_resurface_at, metadata
                 )
-                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s)
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s::vector, %s, %s)
                 RETURNING id
                 """,
                 (
@@ -136,12 +156,70 @@ def process_inbox_item(inbox_id: UUID) -> bool:
                     classified.summary,
                     raw_text,
                     classified.tags,
-                    classified.labels,
+                    labels,
                     vec_str,
+                    resurface_at,
                     Jsonb(metadata),
                 ),
             )
             new_item_id = cur.fetchone()["id"]
+
+            # Safety net: populate structured planning tables even if captured passively via `capture`
+            if classified.kind == "deadline" and parsed_due:
+                cur.execute(
+                    """
+                    INSERT INTO deadlines (user_id, item_id, due_at, status, importance)
+                    VALUES (%s, %s, %s, 'open', 'normal')
+                    ON CONFLICT (item_id) DO NOTHING
+                    """,
+                    (user_id, new_item_id, parsed_due),
+                )
+            elif classified.kind == "goal":
+                cur.execute(
+                    """
+                    INSERT INTO goals (user_id, item_id, description, status)
+                    VALUES (%s, %s, %s, 'active')
+                    ON CONFLICT (item_id) DO NOTHING
+                    """,
+                    (user_id, new_item_id, classified.summary),
+                )
+            elif classified.kind in ("task", "reminder"):
+                goal_id, bucket, _, _ = _resolve_goal(cur, user_id, classified.goal_hint)
+                est = classified.estimated_minutes
+                sz = "large" if est and est > 30 else "medium"
+                cur.execute(
+                    """
+                    INSERT INTO tasks (
+                        user_id, item_id, goal_id, bucket, priority, status, size,
+                        estimated_minutes, tiny_first_step, ping_at
+                    )
+                    VALUES (%s, %s, %s, %s, %s, 'open', %s, %s, %s, %s)
+                    ON CONFLICT (item_id) DO NOTHING
+                    """,
+                    (
+                        user_id,
+                        new_item_id,
+                        goal_id,
+                        bucket,
+                        classified.priority,
+                        sz,
+                        est,
+                        _default_tiny_first_step(classified.title),
+                        parsed_due if classified.kind == "reminder" else None,
+                    ),
+                )
+
+            # Enrich base_layer with any extracted facts, rules, or people
+            for fact in classified.base_facts:
+                cur.execute(
+                    """
+                    INSERT INTO base_layer (user_id, category, key, value)
+                    VALUES (%s, %s, %s, %s)
+                    ON CONFLICT (user_id, category, key)
+                    DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+                    """,
+                    (user_id, fact.category, fact.key, fact.value),
+                )
 
             _check_duplicates(conn, user_id, new_item_id, vec_str)
 
@@ -155,6 +233,14 @@ def process_inbox_item(inbox_id: UUID) -> bool:
                 (new_item_id, validation_error[:300] if validation_error else None, inbox_id),
             )
         conn.commit()
+
+    if classified.kind == "task" and classified.estimated_minutes and classified.estimated_minutes > 30:
+        threading.Thread(
+            target=_auto_split_background,
+            args=(new_item_id, classified.title, classified.summary),
+            daemon=True,
+        ).start()
+
     return True
 
 

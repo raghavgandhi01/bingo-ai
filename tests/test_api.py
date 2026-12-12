@@ -6,7 +6,7 @@ from uuid import uuid4
 import httpx
 
 from app import main as app_main
-from app import mcp_server, oauth, search_service, worker
+from app import mcp_server, oauth, planning_service, search_service, worker
 from app.config import Settings
 
 
@@ -73,8 +73,8 @@ class FakeCursor:
             self._result = {"id": inbox_id}
         elif normalized.startswith("SELECT ID, DEPARTMENT"):
             user_id = params[0]
-            pattern = params[1].strip("%").lower()
-            target_state = "active" if "STATE = 'ACTIVE'" in normalized else "inactive"
+            pattern = next((p for p in params if isinstance(p, str) and p.startswith("%")), "%").strip("%").lower()
+            target_state = "active" if "'active'" in query.lower() or "('active',)" in str(params) else "dormant"
             if "DEPARTMENT = 'PLANNING'" in normalized:
                 self._results = [
                     r for r in self.items_store.values()
@@ -114,6 +114,19 @@ class FakeCursor:
             else:
                 self._result = None
         elif normalized.startswith("SELECT KEY, VALUE FROM BASE_LAYER"):
+            self._results = []
+        elif normalized.startswith("SELECT CATEGORY, KEY, VALUE FROM BASE_LAYER"):
+            self._results = []
+        elif normalized.startswith("SELECT I.ID, I.TITLE, G.DESCRIPTION FROM GOALS"):
+            self._results = []
+        elif normalized.startswith("SELECT ID, DEPARTMENT, TITLE, SUMMARY FROM ITEMS"):
+            self._results = []
+        elif normalized.startswith("SELECT COUNT(*) AS CNT FROM COMPLETED_WINS"):
+            self._result = {"cnt": 0}
+        elif normalized.startswith("SELECT WIN_TEXT FROM COMPLETED_WINS"):
+            self._results = []
+        elif "FROM TASKS" in normalized or "FROM DEADLINES" in normalized or "FROM COMPLETED_WINS" in normalized:
+            self._result = {"cnt": 0}
             self._results = []
         elif "FROM THREADS" in normalized:
             self._result = None
@@ -161,12 +174,14 @@ def _make_client(monkeypatch):
     monkeypatch.setattr(oauth, "get_settings", lambda: test_settings)
     monkeypatch.setattr(search_service, "get_settings", lambda: test_settings)
     monkeypatch.setattr(worker, "get_settings", lambda: test_settings)
+    monkeypatch.setattr(planning_service, "get_settings", lambda: test_settings)
     monkeypatch.setattr(search_service, "embed_text", lambda _: None)
     monkeypatch.setattr(mcp_server, "trigger_background_process", lambda _: None)
     conn_factory = lambda: FakeConnection(items_store, inbox_store)
     monkeypatch.setattr(app_main, "get_connection", conn_factory)
     monkeypatch.setattr(mcp_server, "get_connection", conn_factory)
     monkeypatch.setattr(search_service, "get_connection", conn_factory)
+    monkeypatch.setattr(planning_service, "get_connection", conn_factory)
     transport = httpx.ASGITransport(app=app_main.app)
     return httpx.AsyncClient(transport=transport, base_url="http://test")
 
@@ -265,7 +280,14 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                 )
                 assert list_resp.status_code == 200
                 tool_names = [t["name"] for t in list_resp.json()["result"]["tools"]]
-                assert set(tool_names) == {"get_briefing", "capture", "search", "get_item", "log_session"}
+                assert set(tool_names) == {
+                    "get_briefing",
+                    "capture",
+                    "search",
+                    "get_item",
+                    "manage_plan",
+                    "log_session",
+                }
 
                 cap_resp = await client.post(
                     "/mcp",
@@ -380,6 +402,25 @@ def test_mcp_tools_list_and_calls(monkeypatch):
                 assert log_resp.status_code == 200
                 assert "Session logged." in str(log_resp.json())
 
+                plan_resp = await client.post(
+                    "/mcp",
+                    headers={
+                        "Authorization": f"Bearer {access_token}",
+                        "Accept": "application/json, text/event-stream",
+                    },
+                    json={
+                        "jsonrpc": "2.0",
+                        "id": 7,
+                        "method": "tools/call",
+                        "params": {
+                            "name": "manage_plan",
+                            "arguments": {"action": "suggest_today"},
+                        },
+                    },
+                )
+                assert plan_resp.status_code == 200
+                assert "primary" in str(plan_resp.json()).lower()
+
     asyncio.run(run())
 
 
@@ -387,3 +428,21 @@ def test_invalid_groq_output_falls_back_to_dump():
     fallback = worker._fallback_dump_item("Some random thought", "Invalid JSON")
     assert fallback.department == "dump"
     assert "needs_review" in fallback.tags
+
+
+def test_parse_ist_datetime_and_unknown_action():
+    dt_iso = planning_service.parse_ist_datetime("2026-12-20")
+    assert dt_iso is not None
+    assert dt_iso.hour == 18
+    assert planning_service.parse_ist_datetime("tomorrow") is not None
+    assert planning_service.parse_ist_datetime("in 3 days") is not None
+    assert planning_service.parse_ist_datetime("not a date") is None
+
+    res = planning_service.execute_plan_action("unknown_btn")
+    assert res["status"] == "error"
+
+
+def test_deterministic_split_fallback():
+    tiny, steps = planning_service._deterministic_split("Write DBMS report")
+    assert "Write DBMS report" in tiny
+    assert len(steps) == 3

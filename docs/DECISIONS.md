@@ -23,3 +23,16 @@ Every design or scope decision is recorded here with date, what was decided, why
 - **What:** Avoid Android OS-hijacked words like `"note"`, `"reminder"`, `"remind me"`, `"alarm"`, `"timer"`, and `"calendar event"` in MCP tool descriptions and instructions. Use OS-safe alternatives (`"ping"`, `"nudge"`, `"follow-up"`, `"memory"`, `"entry"`) plus concise, natural English, Hinglish, and Hindi trigger synonyms on all MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `log_session`, and all upcoming Phase 4–5 tools).
 - **Why:** In Gemini Live (voice mode) on Android, words like `"note"` and `"reminder"` route to Android's built-in Keep/Tasks/Reminders/Calendar apps, and Live mode relies heavily on tool descriptions.
 - **Approved by:** Owner (expanded 2026-12-12)
+
+## 2026-12-12 — Phase 4 Simplified Planning, Primary/Secondary Today, Wins Log, and Dormant Lifecycle
+- **What:**
+  1. **Goals:** Drop `horizon` (no short/medium/long labels). Keep title, description, status.
+  2. **Tasks:** Every task has a Goal tag or `everyday`, PLUS priority `primary` or `secondary`. Remove `snooze_count` and per-item `firmness`.
+  3. **Today's List:** Automatically shows ALL open `primary` tasks (clean titles only — no sub-steps, no tiny first step). Tiny first step is shown only when focusing/opening one task (`focus` / `get_item`). Sub-steps are shown only when explicitly asked (`show_substeps`).
+  4. **Low Today (< 3 primary tasks):** Prompt owner during chat (`get_briefing` / `suggest_today`) and every 6 hours via Telegram (Phase 6) to promote `secondary` tasks or add new ones.
+  5. **Completion ("Wins"):** Finished tasks, deadlines, and goals are cleared from active lists (removing heavy body + embedding to save storage) and logged as a 1-line `"Completed: <title>"` win for motivation/ego boost. Missed deadlines are flagged for owner decision (never moved silently).
+  6. **Dump & Research:** Default 3-day cyclic bring-back (1–2 due items surfaced per window) unless owner says `forget` or `dormant`.
+  7. **Lifecycle & Storage (replacing 7-day auto-inactive):** Active `primary`/`secondary` tasks and goals never auto-expire after 7 days. Storage is kept tiny by shrinking completed items to 1-line wins and compressing `dormant` Dump/Research items (after Drive backup in Phases 5 & 7).
+  8. **Updated `manage_plan` actions:** `add`, `update`, `complete`, `drop`, `split`, `show_substeps`, `focus`, `suggest_today`, `approve_today`, `set_ping`.
+- **Why:** Reduces organizing friction, keeps Today clutter-free yet complete, preserves motivation via a wins log, and keeps storage lean without losing open tasks.
+- **Approved by:** Owner
