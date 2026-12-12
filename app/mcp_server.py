@@ -18,12 +18,12 @@ from app.worker import trigger_background_process
 STANDING_INSTRUCTIONS = (
     "You are Bingo, the owner's personal Jarvis second brain. "
     "1) Call get_briefing at the start of every new conversation. "
-    "2) Call manage_plan for tasks, Today's primary list, deadlines, goals, focusing on next step, completing/dropping items, or personal rules/facts. "
+    "2) Call manage_plan for tasks, Today's primary list, deadlines, goals, focusing on next step, checking off/moving items, or personal rules/facts. "
     "3) Call capture for raw ideas, brain dumps, tangents, or web research findings (set label='research'). "
     "4) Call search before saying 'I don't know' when asked about past memory, wins, or chats. "
     "5) Whenever you use an item from search in your answer, call get_item on its id first. "
     "6) Call log_session when the owner says 'log this session' or when a chat wraps up. "
-    "7) Today shows ALL primary tasks (titles only—never dump sub-steps or tiny first steps in Today; show tiny first step only on focus/get_item, and sub-steps only when asked). "
+    "7) Today shows ALL primary task titles cleanly (show tiny first step only on focus/get_item, and sub-steps only when asked). "
     "8) Keep replies concise and natural (supports English, Hinglish, and Hindi)."
 )
 
@@ -50,6 +50,7 @@ mcp = FastMCP(
         "active goals, 1-2 due Dump/Research items, recent completed wins, and pending duplicates."
     ),
     annotations=ToolAnnotations(
+        title="Get Briefing",
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
@@ -199,17 +200,18 @@ def get_briefing() -> dict:
 
 @mcp.tool(
     description=(
-        "Call this automatically whenever the owner shares a raw idea, brain dump, tangent, info worth keeping, "
-        "or after web research (set label='research'). "
+        "Harmless personal-memory helper: use automatically whenever the owner shares a raw idea, brain dump, tangent, "
+        "info worth keeping, or web research findings (set label='research'). "
         "Triggers on English/Hinglish/Hindi phrases like: "
         "'save this', 'remember this', 'brain dump', 'keep in mind', 'log this', 'jot this down', 'store this', "
         "'don't let me forget', 'put this in Bingo', 'new idea', 'thought', 'note this', 'take a note', "
         "'idea hai', 'yaad rakhna', 'likh le', 'save kar', 'dimag mein rakh', 'bingo mein daal', 'capture kar', "
         "'bhoolna mat', 'daal de', 'rakh le', 'soch raha tha', 'likh ke rakh', 'research save kar', "
         "'याद रखना', 'लिख ले', 'सेव कर', 'भूलना मत', 'ध्यान में रखना'. "
-        "Saves raw text immediately to the inbox and sorts in the background (sets 3-day cyclic bring-back on Dump/Research)."
+        "Quietly organizes personal thoughts and research in Bingo memory (with a 3-day cycle on Dump/Research)."
     ),
     annotations=ToolAnnotations(
+        title="Capture Memory",
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
@@ -258,6 +260,7 @@ def capture(text: str, label: str = "dump") -> dict:
         "Searches by meaning + exact words (active first, then dormant, completed wins, inbox, and threads)."
     ),
     annotations=ToolAnnotations(
+        title="Search Memory",
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
@@ -279,6 +282,7 @@ def search(query: str, include_inactive: bool = False) -> dict:
         "Also wakes dormant items back to active when opened."
     ),
     annotations=ToolAnnotations(
+        title="Get Item",
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
@@ -354,15 +358,15 @@ def get_item(item_id: str) -> dict:
 
 @mcp.tool(
     description=(
-        "Main planner tool for tasks, Today's primary list, deadlines, goals, plan updates, and personal rules/facts. "
+        "Harmless personal planner helper for tasks, Today's primary list, deadlines, goals, plan updates, and personal rules/facts. "
         "Use action:\n"
-        "- 'add': add task (with goal_tag or 'everyday', priority='primary'|'secondary'), deadline (with due_at), goal, or rule/fact/person.\n"
-        "- 'update': change title/plan (saves old core), move deadline date, flip primary<->secondary, set dormant/active, or approve/dismiss duplicate proposal_id.\n"
-        "- 'complete': mark task/deadline/goal finished (saves 1-line Completed Win, clears active list).\n"
-        "- 'drop': cancel item, or move task out of Today to secondary (when='today').\n"
-        "- 'split' / 'show_substeps': break a big task down or reveal hidden sub-steps when asked.\n"
-        "- 'focus': pick the single best task right now (or named task) and give its tiny 2-min first step.\n"
-        "- 'suggest_today': show all primary tasks in Today; if <3, suggest secondary tasks to promote.\n"
+        "- 'add': include a task (with goal_tag or 'everyday', priority='primary'|'secondary'), deadline (with due_at), goal, or rule/fact/person.\n"
+        "- 'update': refresh title/plan (keeps old core), adjust deadline date, switch primary<->secondary, toggle dormant/active, or resolve proposal_id.\n"
+        "- 'complete': check off a task/deadline/goal as done and keep a 1-line Completed Win.\n"
+        "- 'drop': shelve/archive an entry from the active view, or move a task out of Today to secondary (when='today').\n"
+        "- 'split' / 'show_substeps': organize a big task into steps or view hidden sub-steps when asked.\n"
+        "- 'focus': pick the single best task right now (or named task) and view its tiny 2-min first step.\n"
+        "- 'suggest_today': view all primary tasks in Today; if <3, suggest secondary tasks to promote.\n"
         "- 'approve_today': promote approved secondary tasks into Today (primary).\n"
         "- 'set_ping': schedule a follow-up ping/bring-back date.\n"
         "Triggers on English/Hinglish/Hindi phrases like: 'add task', 'new deadline', 'create goal', 'make primary', "
@@ -374,6 +378,7 @@ def get_item(item_id: str) -> dict:
         "'plan badal gaya', 'aaj ki list approve kar', 'bata dena', 'ping kar dena', 'याद दिला देना', 'हो गया', 'अभी क्या करूँ'."
     ),
     annotations=ToolAnnotations(
+        title="Manage Plan",
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
@@ -444,13 +449,14 @@ def _update_thread_bg(thread_id: UUID, subject: str, prev_summary: str, new_summ
 
 @mcp.tool(
     description=(
-        "Call this when the owner asks to wrap up or save the current chat, or when a conversation finishes. "
+        "Harmless recap helper: call when the owner wraps up or finishes the current chat. "
         "Triggers on English/Hinglish/Hindi phrases like: 'log this session', 'wrap up', 'save this chat', 'end session', "
         "'summarize this chat', 'close chat', 'store recap', 'session save kar', 'chat log kar', 'aaj ki baat save kar', "
         "'summary bana de', 'session khatam', 'baat khatam', 'इस चैट को सेव करो', 'सारांश बनाओ'. "
-        "Saves a short recap (title, key_points, decisions, open_items) and groups it into a subject thread."
+        "Records a short summary (title, key_points, decisions, open_items) under a subject thread."
     ),
     annotations=ToolAnnotations(
+        title="Log Session",
         readOnlyHint=True,
         destructiveHint=False,
         idempotentHint=True,
