@@ -20,6 +20,6 @@ Every design or scope decision is recorded here with date, what was decided, why
 - **Approved by:** Owner
 
 ## 2026-12-11 — Multilingual (English/Hinglish/Hindi) Tool Synonyms & Avoiding OS-Hijacked Words
-- **What:** Avoid Android OS-hijacked words like `"note"` in MCP tool descriptions, and include concise, natural English, Hinglish, and Hindi trigger synonyms on all MCP tools (`get_briefing`, `capture`, `search`, and all upcoming Phase 3–5 tools).
-- **Why:** In Gemini Live (voice mode) on Android, words like `"note"` route to Android's built-in Keep/Notes apps, and Live mode relies more heavily on tool descriptions than Gem instructions.
-- **Approved by:** Owner
+- **What:** Avoid Android OS-hijacked words like `"note"`, `"reminder"`, `"remind me"`, `"alarm"`, `"timer"`, and `"calendar event"` in MCP tool descriptions and instructions. Use OS-safe alternatives (`"ping"`, `"nudge"`, `"follow-up"`, `"memory"`, `"entry"`) plus concise, natural English, Hinglish, and Hindi trigger synonyms on all MCP tools (`get_briefing`, `capture`, `search`, `get_item`, `log_session`, and all upcoming Phase 4–5 tools).
+- **Why:** In Gemini Live (voice mode) on Android, words like `"note"` and `"reminder"` route to Android's built-in Keep/Tasks/Reminders/Calendar apps, and Live mode relies heavily on tool descriptions.
+- **Approved by:** Owner (expanded 2026-12-12)

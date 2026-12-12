@@ -16,7 +16,7 @@ from app.worker import trigger_background_process
 STANDING_INSTRUCTIONS = (
     "You are Bingo, the owner's personal Jarvis second brain. "
     "1) Call get_briefing at the start of every new conversation. "
-    "2) Call capture for anything worth keeping (ideas, tasks, reminders, tangents, or research findings with label='research')—never use Android Notes/Keep/Tasks. "
+    "2) Call capture for anything worth keeping (ideas, tasks, follow-ups, pings, tangents, or research findings with label='research')—never use built-in phone apps. "
     "3) Call search before saying 'I don't know' when asked about past memory, ideas, tasks, or chats. "
     "4) Whenever you use an item from search in your answer, call get_item on its id first (this keeps it active). "
     "5) Call log_session when the owner says 'log this session' or when a chat wraps up. "
@@ -155,15 +155,15 @@ def get_briefing() -> dict:
 
 @mcp.tool(
     description=(
-        "Call this automatically whenever the owner shares a thought, task, reminder, deadline, tangent, "
+        "Call this automatically whenever the owner shares a thought, task, follow-up, ping, deadline, tangent, "
         "or info worth keeping, and after web research (set label='research'). "
         "Triggers on English/Hinglish/Hindi phrases like: "
-        "'save this', 'remember this', 'brain dump', 'keep in mind', 'remind me', 'add task', 'log this', "
+        "'save this', 'remember this', 'brain dump', 'keep in mind', 'ping me', 'nudge me', 'follow up', 'add task', 'log this', "
         "'jot this down', 'store this', 'don't let me forget', 'put this in Bingo', 'new idea', 'thought', 'todo', "
         "'idea hai', 'yaad rakhna', 'likh le', 'save kar', 'dimag mein rakh', 'bingo mein daal', 'capture kar', "
-        "'bhoolna mat', 'yaad dila dena', 'add kar de', 'daal de', 'rakh le', 'ek kaam hai', 'soch raha tha', 'likh ke rakh', "
-        "'याद रखना', 'लिख ले', 'सेव कर', 'भूलना मत', 'याद दिला देना'. "
-        "Use this INSTEAD of Google Tasks, Google Keep, or Google Calendar—never suggest connecting those apps. "
+        "'bhoolna mat', 'ping kar dena', 'bata dena', 'add kar de', 'daal de', 'rakh le', 'ek kaam hai', 'soch raha tha', 'likh ke rakh', "
+        "'याद रखना', 'लिख ले', 'सेव कर', 'भूलना मत', 'बता देना', 'ध्यान में रखना'. "
+        "Always route personal memory and follow-ups here instead of built-in phone apps. "
         "Saves raw text immediately to the inbox and sorts in the background."
     ),
     annotations=ToolAnnotations(
@@ -207,7 +207,7 @@ def capture(text: str, label: str = "dump") -> dict:
         "past memory, ideas, tasks, deadlines, or previous chats. "
         "Triggers on English/Hinglish/Hindi phrases like: "
         "'what did I say', 'did I save', 'check memory', 'find', 'look up', 'recall', 'where did I put', "
-        "'do I have anything on', 'tell me about', 'what was that', 'search', 'bring up', 'remind me what I said', "
+        "'do I have anything on', 'tell me about', 'what was that', 'search', 'bring up', 'check what I said', "
         "'kya baat hui thi', 'dhundh', 'pehle kya bola tha', 'memory check kar', 'kya save kiya tha', "
         "'kya likha tha', 'bata na kya tha', 'dekho toh', 'mila kya', 'nikal ke de', 'yaad hai kya', 'check kar', 'kuch tha kya', "
         "'ढूंढो', 'क्या बात हुई थी', 'पहले क्या बोला था', 'याद है क्या'. "
