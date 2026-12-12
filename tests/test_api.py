@@ -486,3 +486,77 @@ def test_backup_integrity_check():
     fake_snapshot = {"exported_at": "2026-12-12T00:00:00Z", "version": 1, "tables": {t: [] for t in BACKUP_TABLES}}
     counts = verify_backup_integrity(fake_snapshot)
     assert len(counts) == len(BACKUP_TABLES)
+
+
+def test_deadline_ladder_stages():
+    from datetime import datetime, timedelta
+    from app.planning_service import IST
+    from app.scheduler_service import _deadline_stage
+
+    now = datetime(2026, 12, 12, 10, 0, tzinfo=IST)
+    assert _deadline_stage(now + timedelta(days=6), now) == "7d"
+    assert _deadline_stage(now + timedelta(days=2), now) == "3d"
+    assert _deadline_stage(now + timedelta(hours=20), now) == "1d"
+    assert _deadline_stage(now + timedelta(hours=4), now) == "morning"
+    assert _deadline_stage(now + timedelta(minutes=45), now) == "1h"
+
+
+def test_telegram_webhook_owner_only(monkeypatch):
+    from app import notifier
+
+    sent_msgs = []
+
+    class FakeSender:
+        channel_name = "telegram"
+
+        def send(self, recipient_id, text):
+            sent_msgs.append((recipient_id, text))
+            return True
+
+    async def run():
+        items_store = {}
+        inbox_store = []
+        test_settings = Settings(
+            database_url="",
+            owner_api_token="test-secret-token",
+            owner_user_id="owner",
+            telegram_owner_chat_id="99999",
+            telegram_webhook_secret="wh-sec",
+        )
+        monkeypatch.setattr(app_main, "get_settings", lambda: test_settings)
+        monkeypatch.setattr(app_main, "get_connection", lambda: FakeConnection(items_store, inbox_store))
+        monkeypatch.setattr(notifier, "get_sender", lambda: FakeSender())
+        monkeypatch.setattr("app.worker.trigger_background_process", lambda _: None)
+
+        transport = httpx.ASGITransport(app=app_main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            # Wrong secret -> 401
+            r_bad = await client.post(
+                "/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "wrong"},
+                json={"message": {"chat": {"id": 99999}, "text": "hello"}},
+            )
+            assert r_bad.status_code == 401
+
+            # Stranger chat_id -> ignored
+            r_stranger = await client.post(
+                "/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "wh-sec"},
+                json={"message": {"chat": {"id": 11111}, "text": "hack"}},
+            )
+            assert r_stranger.status_code == 200
+            assert r_stranger.json()["status"] == "ignored"
+            assert len(inbox_store) == 0
+
+            # Owner chat_id -> saved
+            r_ok = await client.post(
+                "/telegram/webhook",
+                headers={"X-Telegram-Bot-Api-Secret-Token": "wh-sec"},
+                json={"message": {"chat": {"id": 99999}, "text": "Buy coffee filters"}},
+            )
+            assert r_ok.status_code == 200
+            assert r_ok.json()["status"] == "saved"
+            assert len(inbox_store) == 1
+            assert sent_msgs == [("99999", "Saved to Bingo!")]
+
+    asyncio.run(run())

@@ -198,5 +198,57 @@ def run_backup(_: str = Depends(require_owner)) -> dict:
     return upload_backup_to_drive()
 
 
+@app.post("/cron/tick")
+def run_tick(_: str = Depends(require_owner)) -> dict:
+    """Run the 5-minute proactive scheduler tick."""
+    from app.scheduler_service import run_scheduler_tick
+
+    return run_scheduler_tick()
+
+
+@app.post("/telegram/webhook")
+def telegram_webhook(payload: dict, request: Request) -> dict:
+    """Receive Telegram updates; accept ONLY the owner's chat_id and save to inbox."""
+    from app.notifier import get_sender
+    from app.worker import trigger_background_process
+
+    s = get_settings()
+    if s.telegram_webhook_secret:
+        header_sec = request.headers.get("x-telegram-bot-api-secret-token", "")
+        if not secrets.compare_digest(header_sec, s.telegram_webhook_secret):
+            raise HTTPException(
+                status_code=status.HTTP_401_UNAUTHORIZED,
+                detail="Invalid Telegram webhook secret.",
+            )
+
+    msg = payload.get("message") or payload.get("edited_message")
+    if not msg:
+        return {"status": "ignored"}
+
+    chat_id = str(msg.get("chat", {}).get("id", ""))
+    text = (msg.get("text") or "").strip()
+    if not s.telegram_owner_chat_id or chat_id != s.telegram_owner_chat_id.strip():
+        return {"status": "ignored", "reason": "unauthorized_chat"}
+    if not text:
+        return {"status": "ignored", "reason": "empty_text"}
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                INSERT INTO inbox (user_id, raw_text, source, status)
+                VALUES (%s, %s, 'telegram', 'new')
+                RETURNING id
+                """,
+                (s.owner_user_id, text),
+            )
+            inbox_id = cur.fetchone()["id"]
+        conn.commit()
+
+    trigger_background_process(inbox_id)
+    get_sender().send(chat_id, "Saved to Bingo!")
+    return {"status": "saved", "inbox_id": str(inbox_id)}
+
+
 # Mount MCP StreamableHTTP app at root (exposes /mcp without trailing-slash redirect)
 app.mount("/", mcp.streamable_http_app())

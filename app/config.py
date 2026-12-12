@@ -21,6 +21,9 @@ class Settings(BaseSettings):
     google_drive_client_secret: str = ""
     google_drive_refresh_token: str = ""
     google_drive_folder_id: str = ""
+    telegram_bot_token: str = ""
+    telegram_owner_chat_id: str = ""
+    telegram_webhook_secret: str = ""
 
     model_config = SettingsConfigDict(
         env_file=".env",

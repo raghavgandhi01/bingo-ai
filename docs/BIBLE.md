@@ -6,18 +6,19 @@
 
 ## 1. Status
 
-- **Current Phase:** Phase 5 — Complete; Ready for Phase 6 — Reminders and proactivity (Telegram)
-- **Current Step:** Phase 5.6 Complete (`history` + 60d dormant shrink, log pruning, 70% DB storage alert, Google Drive backup & restore verified).
-- **What works:** All 7 MCP tools (`get_briefing`, `full_overview`, `capture`, `search`, `get_item`, `manage_plan`, `log_session`) with uniform `readOnlyHint=True, idempotentHint=True`, `history` 1-line recall for 60d dormant items, log pruning, 70% of 1 GB storage check, and Google Drive JSON backup + download/integrity verification.
-- **What is broken / missing:** Telegram bot and 5-minute scheduler (3x/day brief, 6h low-Today check, deadline alerts, 3-day Dump/Research cycle) come in Phase 6.
+- **Current Phase:** Phase 6 — Complete; Ready for Phase 7/8 — Compression (if needed) & Polish/Proof
+- **Current Step:** Phase 6.9 Complete (Telegram bot, swappable sender, 5-min scheduler, 3x/day brief, 6h low-Today check, deadline ladder, 3-day resurface, reply-to-save webhook).
+- **What works:** All 7 MCP tools, `history` + 60d dormant shrink, Google Drive nightly backup, swappable `TelegramSender` (`app/notifier.py`), 5-min scheduler (`POST /cron/tick`), owner-only Telegram webhook (`POST /telegram/webhook`), and 11/11 unit tests.
+- **What is broken / missing:** Failure drills, speed checks, and final `OWNER_GUIDE.md` in Phase 8 (plus Phase 7 compression of `dormant` Dump/Research originals to Drive if desired).
 
 ---
 
 ## 2. Next step
 
-Start **Phase 6: Reminders and proactivity**:
-1. Guide owner to create a free **Telegram bot** via `@BotFather` (answers only the owner's Telegram ID; built as a swappable sender module).
-2. Build the 5-minute scheduler (`POST /cron/tick`): 3x/day briefs, 6h `<3` Today check, deadline alerts (7d/3d/1d/morning/1h), 3-day Dump/Research resurface, and reply-to-save to inbox.
+Start **Phase 7 / 8: Compression & Final Polish**:
+1. Add Drive-original compression for `dormant` Dump/Research items (Phase 7, keeping names/dates/numbers verified).
+2. Run failure drills (Groq/DB/Drive/Telegram outages), speed checks, and finish `OWNER_GUIDE.md` (Phase 8).
+3. Final Remove & Re-add of Bingo in Gemini once all tools are finalized.
 
 ---
 
@@ -38,7 +39,10 @@ Start **Phase 6: Reminders and proactivity**:
 - `app/planning_service.py` — Planning & Progress engine (Deadlines, Goals, Primary/Secondary Today, Tasks/Everyday, Plan Versions, Completed Wins, 2s Groq fallbacks, Base Layer).
 - `app/lifecycle_service.py` — Nightly housekeeping (60d dormant -> `history` shrink, log pruning, 70% of 1 GB storage alert).
 - `app/backup_service.py` — Google Drive full database JSON export, upload, download, and snapshot integrity verification.
+- `app/notifier.py` — Swappable `MessageSender` interface + `TelegramSender` with retries and failure logging.
+- `app/scheduler_service.py` — 5-minute proactive scheduler (3x/day briefs, 6h low-Today check, deadline ladder, missed-deadline flags, custom pings, 3-day Dump/Research cycle).
 - `.github/workflows/nightly.yml` — GitHub Actions nightly schedule (`02:30 IST`) calling `/cron/nightly` and `/cron/backup`.
+- `.github/workflows/tick.yml` — GitHub Actions 5-minute schedule calling `/cron/tick`.
 - `app/worker.py` — Background inbox processor (also creates structured task/deadline/goal rows & base facts), duplicate proposal detector, and 30-minute idle session closer.
 - `app/search_service.py` — Hybrid meaning + exact-word search (active items first, then dormant, completed wins, inbox, and threads).
 - `app/oauth.py` — Stateless single-owner OAuth 2.0 + PKCE endpoints for Gemini Custom Apps.
@@ -62,7 +66,7 @@ Start **Phase 6: Reminders and proactivity**:
   - Groq account (`openai/gpt-oss-120b`): **Ready & Live**
   - Google AI Studio (`gemini-embedding-2`, 768 dims): **Ready & Live**
   - Google Drive access: **Ready & Verified** (`Bingo Backups` folder via OAuth refresh token)
-  - Telegram bot: *Later (Phase 6)*
+  - Telegram bot: **Ready & Verified** (owner-only chat ID + swappable `TelegramSender`)
 
 ---
 
@@ -109,6 +113,7 @@ Defined in `app/schema.sql` (PostgreSQL + `pgvector`). RLS is intentionally omit
 - **`plan_versions`**: Old plan snapshots when a goal/task plan changes. Fields: `id`, `user_id`, `item_id`, `version_num`, `old_core`, `change_reason`, `created_at`.
 - **`completed_wins`**: Lean 1-line ego-boost records kept after clearing finished tasks/deadlines/goals. Fields: `id`, `user_id`, `kind`, `title`, `win_text`, `completed_at`.
 - **`history`**: Lean 1-line recall records for items `dormant` for 60+ days. Fields: `id`, `user_id`, `kind`, `title`, `summary_line`, `drive_file_id`, `archived_at`.
+- **`sent_notifications`**: Deduplication log (`dedup_key` unique) so no reminder/brief ever fires twice. Fields: `id`, `user_id`, `dedup_key`, `channel`, `message_preview`, `sent_at`.
 - **`inbox`**: Raw input queue before background processing. Fields: `id`, `user_id`, `raw_text`, `source`, `status` (`new`/`processed`/`failed`), `error_message`, `item_id`, `created_at`, `processed_at`.
 - **`links`**: Connections between items. Fields: `id`, `user_id`, `from_item_id`, `to_item_id`, `reason`, `created_at`.
 - **`settings`**: Key-value JSONB settings per `user_id`. Fields: `user_id`, `key`, `value`, `updated_at`.
@@ -151,6 +156,9 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 - `GOOGLE_DRIVE_CLIENT_SECRET` — Google Cloud OAuth Client Secret for Drive backups.
 - `GOOGLE_DRIVE_REFRESH_TOKEN` — Offline refresh token for owner's `Bingo Backups` Drive folder.
 - `GOOGLE_DRIVE_FOLDER_ID` — Target Google Drive folder ID (`Bingo Backups`).
+- `TELEGRAM_BOT_TOKEN` — Telegram bot token from `@BotFather`.
+- `TELEGRAM_OWNER_CHAT_ID` — Owner's Telegram chat ID (bot ignores all other users).
+- `TELEGRAM_WEBHOOK_SECRET` — Secret header verifying incoming Telegram webhook requests.
 
 ### Owner-changeable settings (defaults from ROADMAP.md Section 3)
 | # | Setting | Default | Current value |
@@ -181,7 +189,7 @@ Approved by owner on 2026-12-11 (Step 0.5). Exact JSON schemas and examples will
 ## 10. Test results
 
 - **2026-12-12 (Phase 4 unit tests, `pytest -v`):** 7/7 passed in 1.01s (auth refusal, REST item save/read, MCP 6-tool list + OAuth PKCE + `manage_plan`, invalid Groq fallback, IST date parser, deterministic split fallback).
-- **2026-12-12 (Phase 5 unit & live Neon/Drive tests):** 9/9 unit tests passed. Live Neon lifecycle test: 65d dormant item shrunk to 1-line `history` (`Shrunk: 1`), recalled via `hybrid_search`, DB size checked (`8.89 MB / 1000 MB = 0.93%`). Live Google Drive backup (`bingo-backup-2026-12-12_100416.json`, 111,464 bytes) uploaded and downloaded back with 100% matching row counts across all 14 tables.
+- **2026-12-12 (Phase 6 unit & live Telegram tests):** 11/11 unit tests passed (including deadline ladder `7d/3d/1d/morning/1h` and owner-only Telegram webhook). Live Telegram `sendMessage` delivered to owner's chat ID.
 - **2026-12-11 (Live Neon + Render integration test):**
   - `GET /health` without token: `401` (0.67s)
   - `GET /health` with wrong token: `401`

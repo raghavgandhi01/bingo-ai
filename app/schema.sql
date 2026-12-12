@@ -208,3 +208,16 @@ CREATE TABLE IF NOT EXISTS history (
 );
 
 CREATE INDEX IF NOT EXISTS idx_history_user_archived ON history (user_id, archived_at DESC);
+
+-- Phase 6: Proactive notifications deduplication log
+
+CREATE TABLE IF NOT EXISTS sent_notifications (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    dedup_key TEXT NOT NULL UNIQUE,
+    channel TEXT NOT NULL DEFAULT 'telegram',
+    message_preview TEXT NOT NULL DEFAULT '',
+    sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_sent_notifications_user ON sent_notifications (user_id, sent_at DESC);

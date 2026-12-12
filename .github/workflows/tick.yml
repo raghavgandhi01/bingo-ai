@@ -1,0 +1,15 @@
+name: 5-Minute Proactive Scheduler
+
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+
+jobs:
+  tick:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Run 5-minute scheduler tick
+        run: |
+          curl -sf -X POST "${{ secrets.BINGO_APP_URL }}/cron/tick" \
+            -H "Authorization: Bearer ${{ secrets.OWNER_API_TOKEN }}"
