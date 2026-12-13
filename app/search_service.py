@@ -11,11 +11,48 @@ def _vector_literal(vec: list[float] | None) -> str | None:
     return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
 
 
-def hybrid_search(query: str, include_inactive: bool = False, limit: int = 5) -> list[dict]:
-    """Search active items first by meaning + exact words, then dormant/wins/inbox."""
+def hybrid_search(query: str, include_inactive: bool = False, limit: int = 15) -> list[dict]:
+    """Search active items first by meaning + exact words, plus direct secondary/all-task listing."""
     settings = get_settings()
     clean_q = query.strip()
+    lower_q = clean_q.lower()
     pattern = f"%{clean_q}%"
+
+    # Direct lookup when owner asks specifically for secondary or all open tasks
+    if any(k in lower_q for k in ("secondary", "backlog", "waiting tasks", "other tasks", "all tasks", "baaki kaam")):
+        prio_filter = "" if "all tasks" in lower_q else "AND t.priority = 'secondary'"
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    f"""
+                    SELECT i.id, i.department, i.kind, i.title, i.summary, i.state,
+                           i.last_touched_at, t.priority, g.title AS goal_title
+                    FROM tasks t
+                    JOIN items i ON i.id = t.item_id
+                    LEFT JOIN items g ON g.id = t.goal_id
+                    WHERE t.user_id = %s AND t.status = 'open' {prio_filter}
+                    ORDER BY i.created_at ASC
+                    LIMIT %s
+                    """,
+                    (settings.owner_user_id, max(limit, 15)),
+                )
+                return [
+                    {
+                        "id": str(r["id"]),
+                        "source": "items",
+                        "department": r["department"],
+                        "kind": r["kind"],
+                        "priority": r["priority"],
+                        "goal_tag": r["goal_title"] or "everyday",
+                        "title": r["title"],
+                        "summary": r["summary"],
+                        "state": r["state"],
+                        "last_touched_at": r["last_touched_at"].isoformat(),
+                        "score": 1.0,
+                    }
+                    for r in cur.fetchall()
+                ]
+
     vec = embed_text(clean_q)
     vec_str = _vector_literal(vec)
 

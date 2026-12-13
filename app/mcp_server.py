@@ -265,8 +265,9 @@ def capture(text: str, label: str = "dump") -> dict:
         "'what did I complete', 'show my wins', 'ego boost', 'kya baat hui thi', 'dhundh', 'pehle kya bola tha', "
         "'memory check kar', 'kya save kiya tha', 'kya likha tha', 'bata na kya tha', 'dekho toh', 'mila kya', "
         "'nikal ke de', 'yaad hai kya', 'check kar', 'kuch tha kya', 'kitna khatam kiya', "
+        "'secondary tasks', 'show secondary tasks', 'other tasks', 'baaki kaam', 'secondary dikhao', "
         "'ढूंढो', 'क्या बात हुई थी', 'पहले क्या बोला था', 'याद है क्या'. "
-        "Searches by meaning + exact words (active items, completed wins, inbox, and threads)."
+        "Searches by meaning + exact words (active items, secondary tasks, completed wins, inbox, and threads)."
     ),
     annotations=ToolAnnotations(
         title="Search Memory",
@@ -277,8 +278,8 @@ def capture(text: str, label: str = "dump") -> dict:
     ),
 )
 def search(query: str, include_inactive: bool = False) -> dict:
-    """Hybrid search by meaning + exact words (active items, history & wins)."""
-    matches = hybrid_search(query, include_inactive=include_inactive, limit=5)
+    """Hybrid search by meaning + exact words (active items, secondary tasks, history & wins)."""
+    matches = hybrid_search(query, include_inactive=include_inactive, limit=15)
     return {"query": query, "count": len(matches), "matches": matches}
 
 
