@@ -81,7 +81,7 @@ def get_briefing() -> dict:
                 for r in cur.fetchall()
             ]
 
-            # 1-2 cyclic Dump/Research items due on their 3-day cycle
+            # Cyclic Dump/Research items touched within the past 10 days due on their 3-day cycle
             cur.execute(
                 """
                 SELECT id, department, title, summary
@@ -89,10 +89,11 @@ def get_briefing() -> dict:
                 WHERE user_id = %s
                   AND state = 'active'
                   AND department IN ('dump', 'research')
+                  AND last_touched_at >= NOW() - INTERVAL '10 days'
                   AND next_resurface_at IS NOT NULL
                   AND next_resurface_at <= NOW()
                 ORDER BY next_resurface_at ASC
-                LIMIT 2
+                LIMIT 5
                 """,
                 (user_id,),
             )
@@ -161,15 +162,16 @@ def get_briefing() -> dict:
     if pending_duplicates:
         hints.append(f"Ask owner about {len(pending_duplicates)} possible duplicate(s).")
     if resurfaced_items:
-        hints.append(f"Check if owner wants to keep, make dormant, or forget {len(resurfaced_items)} resurfaced Dump/Research item(s).")
+        hints.append(f"Check if owner wants to follow up on or drop {len(resurfaced_items)} resurfaced Dump/Research item(s).")
 
     return {
         "owner_timezone": "Asia/Kolkata (IST +05:30)",
         "quiet_hours": "None",
-        "brief_schedule": "3 times a day",
+        "brief_schedule": "3 times a day (09:00, 14:00, 20:30 IST)",
         "base_layer": base_facts,
         "today_primary_tasks": today_info["primary_tasks"],
         "deadlines_due_today": today_info["deadlines_due_today"],
+        "deadlines_under_48h": today_info["deadlines_under_48h"],
         "missed_deadlines": today_info["missed_deadlines"],
         "resurfaced_dump_research": resurfaced_items,
         "completed_wins_total": total_wins,
@@ -264,7 +266,7 @@ def capture(text: str, label: str = "dump") -> dict:
         "'memory check kar', 'kya save kiya tha', 'kya likha tha', 'bata na kya tha', 'dekho toh', 'mila kya', "
         "'nikal ke de', 'yaad hai kya', 'check kar', 'kuch tha kya', 'kitna khatam kiya', "
         "'ढूंढो', 'क्या बात हुई थी', 'पहले क्या बोला था', 'याद है क्या'. "
-        "Searches by meaning + exact words (active first, then dormant, completed wins, inbox, and threads)."
+        "Searches by meaning + exact words (active items, completed wins, inbox, and threads)."
     ),
     annotations=ToolAnnotations(
         title="Search Memory",
@@ -275,7 +277,7 @@ def capture(text: str, label: str = "dump") -> dict:
     ),
 )
 def search(query: str, include_inactive: bool = False) -> dict:
-    """Hybrid search by meaning + exact words (active first, then dormant & wins)."""
+    """Hybrid search by meaning + exact words (active items, history & wins)."""
     matches = hybrid_search(query, include_inactive=include_inactive, limit=5)
     return {"query": query, "count": len(matches), "matches": matches}
 
@@ -285,8 +287,7 @@ def search(query: str, include_inactive: bool = False) -> dict:
         "Call this automatically whenever you use an item from search in your answer, or when the owner asks to "
         "open, expand, or view full details of one specific saved item or task (shows tiny first step on tasks). "
         "Triggers on phrases like: 'open this', 'show details', 'tell me more about that item', 'expand', 'view task', "
-        "'poora dikhao', 'detail batao', 'khol ke dikhao', 'iske baare mein detail do', 'पूरी जानकारी दिखाओ'. "
-        "Also wakes dormant items back to active when opened."
+        "'poora dikhao', 'detail batao', 'khol ke dikhao', 'iske baare mein detail do', 'पूरी जानकारी दिखाओ'."
     ),
     annotations=ToolAnnotations(
         title="Get Item",
@@ -368,9 +369,9 @@ def get_item(item_id: str) -> dict:
         "Harmless personal planner helper for tasks, Today's primary list, deadlines, goals, plan updates, and personal rules/facts. "
         "Use action:\n"
         "- 'add': include a task (with goal_tag or 'everyday', priority='primary'|'secondary'), deadline (with due_at), goal, or rule/fact/person.\n"
-        "- 'update': refresh title/plan (keeps old core), adjust deadline date, switch primary<->secondary, toggle dormant/active, or resolve proposal_id.\n"
-        "- 'complete': check off a task/deadline/goal as done and keep a 1-line Completed Win.\n"
-        "- 'drop': shelve/archive an entry from the active view, or move a task out of Today to secondary (when='today').\n"
+        "- 'update': refresh title/plan (keeps old core), adjust deadline date, switch primary<->secondary, or resolve proposal_id.\n"
+        "- 'complete': finish a task/deadline/goal and keep a 1-line Completed Win.\n"
+        "- 'drop': remove/delete an entry cleanly without adding a Win, or move a task out of Today to secondary (when='today').\n"
         "- 'split' / 'show_substeps': organize a big task into steps or view hidden sub-steps when asked.\n"
         "- 'focus': pick the single best task right now (or named task) and view its tiny 2-min first step.\n"
         "- 'suggest_today': view all primary tasks in Today; if <3, suggest secondary tasks to promote.\n"
@@ -379,9 +380,9 @@ def get_item(item_id: str) -> dict:
         "Triggers on English/Hinglish/Hindi phrases like: 'add task', 'new deadline', 'create goal', 'make primary', "
         "'make secondary', 'add to today', 'what should I do now', 'next step', 'focus', 'tiny step', "
         "'I finished', 'mark done', 'completed', 'break this down', 'show steps', 'move deadline', 'change plan', "
-        "'make dormant', 'ping me at', 'suggest today', 'approve today', "
+        "'delete item', 'remove this', 'ping me at', 'suggest today', 'approve today', "
         "'kaam add kar', 'aaj mein daal', 'primary bana de', 'secondary kar de', 'ho gaya', 'khatam kiya', "
-        "'abhi kya karoon', 'pehla step kya hai', 'chhote steps batao', 'deadline aage badhao', 'dormant kar de', "
+        "'abhi kya karoon', 'pehla step kya hai', 'chhote steps batao', 'deadline aage badhao', 'hata de', "
         "'plan badal gaya', 'aaj ki list approve kar', 'bata dena', 'ping kar dena', 'याद दिला देना', 'हो गया', 'अभी क्या करूँ'."
     ),
     annotations=ToolAnnotations(
@@ -417,7 +418,7 @@ def manage_plan(
     size: Literal["tiny", "small", "medium", "large"] = "medium",
     estimated_minutes: int | None = None,
     summary: str | None = None,
-    state: Literal["active", "dormant"] | None = None,
+    state: Literal["active"] | None = None,
     proposal_id: str | None = None,
 ) -> dict:
     """Execute one of the 10 planning/progress actions."""

@@ -1,12 +1,13 @@
-"""5-minute proactive scheduler for Bingo AI (Phase 6).
+"""Event-driven proactive scheduler for Bingo AI.
 
-Handles:
-- Optional quiet hours (default None per owner decision; IST +05:30).
-- Deadline ladder (7d, 3d, 1d, morning of, 1h before) + missed-deadline flagging.
-- Custom item pings (`ping_at`).
-- 3 daily briefs (09:00, 14:00, 20:00 IST by default).
-- 6-hour low-Today check (< 3 primary tasks).
-- 3-day cyclic Dump/Research resurfacing.
+Tier A (Exact-minute instant Telegram alerts):
+- Custom item pings (`ping_at`)
+- Urgent deadlines ONLY: `1h` before `due_at` and `missed` right after `due_at`
+
+Tier B (Clean scheduled digests):
+- Thrice daily briefings at 09:00, 14:00, and 20:30 IST (Today tasks + deadlines <= 48h + missed)
+- Every 6 hours (00:00, 06:00, 12:00, 18:00 IST): if Today < 3 primary tasks, list 3-5 secondary options
+- Every 3 days (10:00 IST): Full Overview (active Goals + all Deadlines) and 1 combined Dump/Research digest (past 10 days)
 """
 
 import asyncio
@@ -15,9 +16,15 @@ from app.config import get_settings
 from app.db import get_connection
 from app.lifecycle_service import _log_job
 from app.notifier import MessageSender, get_sender
-from app.planning_service import IST, get_today_snapshot
+from app.planning_service import (
+    IST,
+    get_full_overview,
+    get_today_snapshot,
+    get_top_secondary_tasks,
+)
 
-DEFAULT_BRIEF_HOURS = (9, 14, 20)
+DAILY_BRIEF_TIMES = ((9, 0), (14, 0), (20, 30))
+PERIODIC_DIGEST_HOUR = 10
 
 _SCHEDULER_LOOP: asyncio.AbstractEventLoop | None = None
 _WAKE_EVENT: asyncio.Event | None = None
@@ -86,28 +93,125 @@ def _send_once(
 
 
 def _deadline_stage(due_ist: datetime, now_ist: datetime) -> str | None:
-    """Determine which deadline ladder stage applies right now."""
+    """Return Tier A instant alert stage for an open deadline ('1h' only)."""
     delta = due_ist - now_ist
-    if delta.total_seconds() <= 0:
-        return None
-    if delta <= timedelta(hours=1):
+    if 0 < delta.total_seconds() <= 3600:
         return "1h"
-    if due_ist.date() == now_ist.date() and now_ist.hour >= 9:
-        return "morning"
-    if delta <= timedelta(days=1):
-        return "1d"
-    if delta <= timedelta(days=3):
-        return "3d"
-    if delta <= timedelta(days=7):
-        return "7d"
     return None
+
+
+def _last_sent_time(cur, prefix: str) -> datetime | None:
+    cur.execute(
+        "SELECT MAX(sent_at) AS last_at FROM sent_notifications WHERE dedup_key LIKE %s",
+        (f"{prefix}%",),
+    )
+    row = cur.fetchone()
+    if row and row["last_at"]:
+        return row["last_at"].astimezone(IST)
+    return None
+
+
+def _next_periodic_time(last_at: datetime | None, now: datetime) -> datetime:
+    """Return next 10:00 IST trigger timestamp aligned to 3-day intervals."""
+    today_10 = now.replace(hour=PERIODIC_DIGEST_HOUR, minute=0, second=0, microsecond=0)
+    if last_at is None:
+        return now if now >= today_10 else today_10
+    target_date = (last_at + timedelta(days=3)).date()
+    target = datetime.combine(target_date, datetime.min.time(), tzinfo=IST).replace(
+        hour=PERIODIC_DIGEST_HOUR
+    )
+    return max(now, target) if target <= now else target
+
+
+def _format_daily_brief(snap: dict, now: datetime) -> str:
+    lines = [f"Bingo Brief ({now.strftime('%I:%M %p IST')}):"]
+    if snap["primary_tasks"]:
+        lines.append("Today:")
+        for idx, t in enumerate(snap["primary_tasks"], 1):
+            lines.append(f"{idx}. {t['title']} [{t['tag']}]")
+    else:
+        lines.append("Today has no primary tasks yet.")
+
+    if snap["deadlines_under_48h"]:
+        lines.append("Deadlines (<48h):")
+        for d in snap["deadlines_under_48h"]:
+            lines.append(f"- {d['title']} (due {d['due_at']})")
+
+    if snap["missed_deadlines"]:
+        lines.append("Missed deadlines:")
+        for d in snap["missed_deadlines"]:
+            lines.append(f"- {d['title']} (was {d['due_at']})")
+
+    return "\n".join(lines)
+
+
+def _format_full_overview_msg(user_id: str) -> str | None:
+    ov = get_full_overview(user_id)
+    goals = ov["goals"]
+    dl_due = ov["deadlines"]["due_today"]
+    dl_up = ov["deadlines"]["upcoming"]
+    dl_missed = ov["deadlines"]["missed"]
+    if not goals and not dl_due and not dl_up and not dl_missed:
+        return None
+
+    lines = ["3-Day Direction Check (Goals & Deadlines):"]
+    lines.append("Goals:")
+    if goals:
+        for g in goals:
+            lines.append(f"- {g['title']}")
+    else:
+        lines.append("- None active")
+
+    all_dl = dl_due + dl_up
+    lines.append("Deadlines:")
+    if all_dl:
+        for d in all_dl:
+            lines.append(f"- {d['title']} ({d['due_at']})")
+    if dl_missed:
+        for d in dl_missed:
+            lines.append(f"- MISSED: {d['title']} (was {d['due_at']})")
+    if not all_dl and not dl_missed:
+        lines.append("- No open deadlines")
+    return "\n".join(lines)
+
+
+def _format_dump_research_digest(cur, user_id: str) -> str | None:
+    cur.execute(
+        """
+        SELECT department, title, summary
+        FROM items
+        WHERE user_id = %s
+          AND state = 'active'
+          AND (department IN ('dump', 'research') OR labels && ARRAY['dump', 'research'])
+          AND last_touched_at >= NOW() - INTERVAL '10 days'
+        ORDER BY last_touched_at DESC
+        LIMIT 20
+        """,
+        (user_id,),
+    )
+    rows = cur.fetchall()
+    if not rows:
+        return None
+
+    research_lines = [f"- {r['title']}" for r in rows if r["department"] == "research"]
+    dump_lines = [f"- {r['title']}" for r in rows if r["department"] != "research"]
+
+    lines = ["3-Day Check-In — Past 10 Days (Research & Dump):"]
+    if research_lines:
+        lines.append("Research:")
+        lines.extend(research_lines)
+    if dump_lines:
+        lines.append("Dump / Ideas:")
+        lines.extend(dump_lines)
+    lines.append("(Reply with actions anytime, e.g. promote, move, finish, or delete.)")
+    return "\n".join(lines)
 
 
 def run_scheduler_tick(
     now_ist: datetime | None = None,
     sender: MessageSender | None = None,
 ) -> dict:
-    """Run one 5-minute scheduler pass."""
+    """Execute due Tier A instant pings and Tier B digests cleanly."""
     s = get_settings()
     user_id = s.owner_user_id
     recipient = s.telegram_owner_chat_id.strip()
@@ -125,10 +229,11 @@ def run_scheduler_tick(
                 conn.commit()
                 return {"status": "skipped", "reason": "quiet_hours", "sent": 0}
 
-            # 1. Deadline ladder + newly missed deadlines
+            # --- Tier A: Instant Standalone Alerts ---
+            # 1. Deadlines: ONLY 1h before & newly missed
             cur.execute(
                 """
-                SELECT i.id, i.title, d.due_at, d.status, d.importance
+                SELECT i.id, i.title, d.due_at, d.status
                 FROM deadlines d
                 JOIN items i ON i.id = d.item_id
                 WHERE d.user_id = %s AND d.status = 'open'
@@ -140,24 +245,24 @@ def run_scheduler_tick(
                 if due_ist < now:
                     cur.execute("UPDATE deadlines SET status = 'missed' WHERE item_id = %s", (d["id"],))
                     msg = (
-                        f"Missed deadline: {d['title']} (was due {due_ist.strftime('%b %d, %I:%M %p')}).\n"
-                        "Reply here or tell Gemini whether to move it, mark it done, or drop it."
+                        f"Missed deadline: {d['title']} (was due {due_ist.strftime('%b %d, %I:%M %p IST')}).\n"
+                        "Tell me here or in Gemini to move, finish, or delete it."
                     )
                     if _send_once(cur, active_sender, user_id, recipient, f"missed:{d['id']}", msg):
                         sent_count += 1
                 else:
                     stage = _deadline_stage(due_ist, now)
-                    if stage:
+                    if stage == "1h":
                         msg = (
-                            f"Deadline ({stage} left): {d['title']}\n"
+                            f"1h left: {d['title']}\n"
                             f"Due: {due_ist.strftime('%b %d, %I:%M %p IST')}"
                         )
                         if _send_once(
-                            cur, active_sender, user_id, recipient, f"deadline:{d['id']}:{stage}", msg
+                            cur, active_sender, user_id, recipient, f"deadline:{d['id']}:1h", msg
                         ):
                             sent_count += 1
 
-            # 2. Custom pings (`ping_at`) on tasks & deadlines
+            # 2. Custom pings (`ping_at`) at target time
             cur.execute(
                 """
                 SELECT i.id, i.title, t.ping_at, 'task' AS src
@@ -177,64 +282,59 @@ def run_scheduler_tick(
                     tbl = "tasks" if p["src"] == "task" else "deadlines"
                     cur.execute(f"UPDATE {tbl} SET ping_at = NULL WHERE item_id = %s", (p["id"],))
 
-            # 3. 3x/day Daily Briefs (09:00, 14:00, 20:00 IST)
+            # --- Tier B: Scheduled Digests ---
             today_str = now.strftime("%Y-%m-%d")
-            snap = get_today_snapshot(user_id)
-            if now.hour in DEFAULT_BRIEF_HOURS and now.minute < 30:
-                brief_key = f"brief:{today_str}:{now.hour:02d}"
-                if not _already_sent(cur, brief_key):
-                    lines = [f"Bingo Brief ({now.strftime('%I:%M %p IST')}):"]
-                    if snap["primary_tasks"]:
-                        lines.append("Today:")
-                        for t in snap["primary_tasks"][:4]:
-                            lines.append(f"- {t['title']}")
-                    else:
-                        lines.append("Today has no primary tasks yet.")
-                    if snap["open_deadlines"]:
-                        nxt = snap["open_deadlines"][0]
-                        lines.append(f"Next deadline: {nxt['title']} ({nxt['due_at']})")
-                    if _send_once(cur, active_sender, user_id, recipient, brief_key, "\n".join(lines)):
-                        sent_count += 1
+            snap = get_today_snapshot(user_id, now_ist=now)
 
-            # 4. Every 6 hours: check if Today has < 3 primary tasks
+            # 3. Thrice-daily briefings (09:00, 14:00, 20:30 IST): Today + deadlines <48h
+            for bh, bm in DAILY_BRIEF_TIMES:
+                start_win = now.replace(hour=bh, minute=bm, second=0, microsecond=0)
+                end_win = start_win + timedelta(minutes=30)
+                if start_win <= now < end_win:
+                    brief_key = f"brief:{today_str}:{bh:02d}{bm:02d}"
+                    if not _already_sent(cur, brief_key):
+                        msg = _format_daily_brief(snap, now)
+                        if _send_once(cur, active_sender, user_id, recipient, brief_key, msg):
+                            sent_count += 1
+
+            # 4. Every 6 hours: Today < 3 primary -> list 3-5 secondary options
             if snap["low_today"]:
                 slot_6h = (now.hour // 6) * 6
                 low_key = f"low_today:{today_str}:{slot_6h:02d}"
-                msg = (
-                    f"Today only has {snap['primary_count']} primary task(s). "
-                    "Want to promote a secondary task or add something new? (Reply here anytime to save!)"
-                )
-                if _send_once(cur, active_sender, user_id, recipient, low_key, msg):
-                    sent_count += 1
+                if not _already_sent(cur, low_key):
+                    sec_list = get_top_secondary_tasks(user_id, limit=5)
+                    if sec_list:
+                        lines = [
+                            f"Today has only {snap['primary_count']} primary task(s). Wanna add any of these?"
+                        ]
+                        for idx, st in enumerate(sec_list, 1):
+                            lines.append(f"{idx}. {st['title']} ({st['tag']})")
+                        lines.append("Reply with task names or numbers to move to Today.")
+                        msg = "\n".join(lines)
+                    else:
+                        msg = (
+                            f"Today has only {snap['primary_count']} primary task(s). "
+                            "Want to add a new task?"
+                        )
+                    if _send_once(cur, active_sender, user_id, recipient, low_key, msg):
+                        sent_count += 1
 
-            # 5. 3-day cyclic Dump/Research resurface (1-2 items)
-            cur.execute(
-                """
-                SELECT id, department, title, summary
-                FROM items
-                WHERE user_id = %s
-                  AND state = 'active'
-                  AND department IN ('dump', 'research')
-                  AND next_resurface_at IS NOT NULL
-                  AND next_resurface_at <= %s
-                ORDER BY next_resurface_at ASC
-                LIMIT 2
-                """,
-                (user_id, now),
-            )
-            for r in cur.fetchall():
-                res_key = f"resurface:{r['id']}:{today_str}"
-                msg = (
-                    f"Resurfaced ({r['department']}): {r['title']}\n"
-                    f"{r['summary'][:220]}\n"
-                    "(Keep cycling, make dormant in Gemini, or reply with a follow-up!)"
-                )
-                if _send_once(cur, active_sender, user_id, recipient, res_key, msg):
-                    sent_count += 1
-                    cur.execute(
-                        "UPDATE items SET next_resurface_at = %s WHERE id = %s",
-                        (now + timedelta(days=3), r["id"]),
-                    )
+            # 5. Every 3 days (after 10:00 IST): Full Overview + Past-10-Day Dump/Research Digest
+            today_10 = now.replace(hour=PERIODIC_DIGEST_HOUR, minute=0, second=0, microsecond=0)
+            if now >= today_10:
+                last_ov = _last_sent_time(cur, "overview:")
+                if last_ov is None or (now.date() - last_ov.date()).days >= 3:
+                    ov_key = f"overview:{today_str}"
+                    ov_msg = _format_full_overview_msg(user_id)
+                    if ov_msg and _send_once(cur, active_sender, user_id, recipient, ov_key, ov_msg):
+                        sent_count += 1
+
+                last_dr = _last_sent_time(cur, "dump_digest:")
+                if last_dr is None or (now.date() - last_dr.date()).days >= 3:
+                    dr_key = f"dump_digest:{today_str}"
+                    dr_msg = _format_dump_research_digest(cur, user_id)
+                    if dr_msg and _send_once(cur, active_sender, user_id, recipient, dr_key, dr_msg):
+                        sent_count += 1
 
             _log_job(cur, user_id, "scheduler_tick", "ok", f"Sent {sent_count} notification(s).")
         conn.commit()
@@ -243,14 +343,10 @@ def run_scheduler_tick(
 
 
 def _next_deadline_wake(due_ist: datetime, now: datetime) -> datetime:
-    """Return the next exact timestamp when an open deadline needs a check."""
+    """Return the next exact timestamp when an open deadline needs Tier A handling (1h or missed)."""
     if due_ist <= now:
         return now
     milestones = [
-        due_ist - timedelta(days=7),
-        due_ist - timedelta(days=3),
-        due_ist - timedelta(days=1),
-        datetime.combine(due_ist.date(), datetime.min.time(), tzinfo=IST).replace(hour=9),
         due_ist - timedelta(hours=1),
         due_ist + timedelta(seconds=5),
     ]
@@ -259,7 +355,7 @@ def _next_deadline_wake(due_ist: datetime, now: datetime) -> datetime:
 
 
 def compute_next_wake_at(now_ist: datetime | None = None) -> datetime:
-    """Find the earliest future IST timestamp when Telegram/scheduler work is due."""
+    """Find the earliest future IST timestamp when Telegram work is due."""
     now = (now_ist or datetime.now(IST)).astimezone(IST)
     s = get_settings()
     user_id = s.owner_user_id
@@ -270,14 +366,14 @@ def compute_next_wake_at(now_ist: datetime | None = None) -> datetime:
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            # 1. Fixed 3x/day briefings (09:00, 14:00, 20:00 IST)
+            # 1. Fixed 3x/day briefings (09:00, 14:00, 20:30 IST)
             today_str = now.strftime("%Y-%m-%d")
-            for h in DEFAULT_BRIEF_HOURS:
-                start_win = today_start.replace(hour=h)
+            for bh, bm in DAILY_BRIEF_TIMES:
+                start_win = today_start.replace(hour=bh, minute=bm)
                 end_win = start_win + timedelta(minutes=30)
-                if now < end_win and not _already_sent(cur, f"brief:{today_str}:{h:02d}"):
+                if now < end_win and not _already_sent(cur, f"brief:{today_str}:{bh:02d}{bm:02d}"):
                     candidates.append(max(now, start_win))
-            candidates.append(tomorrow_start.replace(hour=DEFAULT_BRIEF_HOURS[0]))
+            candidates.append(tomorrow_start.replace(hour=DAILY_BRIEF_TIMES[0][0], minute=DAILY_BRIEF_TIMES[0][1]))
 
             # 2. 6-hour low-Today check (only if primary tasks < 3)
             cur.execute(
@@ -293,7 +389,7 @@ def compute_next_wake_at(now_ist: datetime | None = None) -> datetime:
                     base_day = tomorrow_start if next_6h >= 24 else today_start
                     candidates.append(base_day.replace(hour=next_6h % 24))
 
-            # 3. Open deadlines (exact milestone transition)
+            # 3. Open deadlines (1h before & missed only)
             cur.execute(
                 "SELECT due_at FROM deadlines WHERE user_id = %s AND status = 'open'",
                 (user_id,),
@@ -316,21 +412,33 @@ def compute_next_wake_at(now_ist: datetime | None = None) -> datetime:
             if ping_row and ping_row["next_ping"]:
                 candidates.append(max(now, ping_row["next_ping"].astimezone(IST)))
 
-            # 5. 3-day cyclic Dump/Research resurface
+            # 5. 3-day Full Overview & Dump/Research Past-10-Day Digest (10:00 IST every 3 days)
             cur.execute(
                 """
-                SELECT MIN(next_resurface_at) AS next_res
-                FROM items
-                WHERE user_id = %s
-                  AND state = 'active'
-                  AND department IN ('dump', 'research')
-                  AND next_resurface_at IS NOT NULL
+                SELECT 1 FROM goals WHERE user_id = %s AND status = 'active'
+                UNION ALL
+                SELECT 1 FROM deadlines WHERE user_id = %s AND status IN ('open', 'missed')
+                LIMIT 1
+                """,
+                (user_id, user_id),
+            )
+            if cur.fetchone():
+                ov_last = _last_sent_time(cur, "overview:")
+                candidates.append(_next_periodic_time(ov_last, now))
+
+            dr_last = _last_sent_time(cur, "dump_digest:")
+            cur.execute(
+                """
+                SELECT 1 FROM items
+                WHERE user_id = %s AND state = 'active'
+                  AND (department IN ('dump', 'research') OR labels && ARRAY['dump', 'research'])
+                  AND last_touched_at >= NOW() - INTERVAL '10 days'
+                LIMIT 1
                 """,
                 (user_id,),
             )
-            res_row = cur.fetchone()
-            if res_row and res_row["next_res"]:
-                candidates.append(max(now, res_row["next_res"].astimezone(IST)))
+            if cur.fetchone():
+                candidates.append(_next_periodic_time(dr_last, now))
 
     return min(candidates)
 

@@ -459,7 +459,10 @@ def test_invalid_groq_output_falls_back_to_dump():
 def test_parse_ist_datetime_and_unknown_action():
     dt_iso = planning_service.parse_ist_datetime("2026-12-20")
     assert dt_iso is not None
-    assert dt_iso.hour == 18
+    assert (dt_iso.hour, dt_iso.minute) == (23, 59)
+    dt_explicit = planning_service.parse_ist_datetime("2026-12-20 17:00")
+    assert dt_explicit is not None
+    assert (dt_explicit.hour, dt_explicit.minute) == (17, 0)
     assert planning_service.parse_ist_datetime("tomorrow") is not None
     assert planning_service.parse_ist_datetime("in 3 days") is not None
     assert planning_service.parse_ist_datetime("not a date") is None
@@ -494,10 +497,8 @@ def test_deadline_ladder_stages():
     from app.scheduler_service import _deadline_stage
 
     now = datetime(2026, 12, 12, 10, 0, tzinfo=IST)
-    assert _deadline_stage(now + timedelta(days=6), now) == "7d"
-    assert _deadline_stage(now + timedelta(days=2), now) == "3d"
-    assert _deadline_stage(now + timedelta(hours=20), now) == "1d"
-    assert _deadline_stage(now + timedelta(hours=4), now) == "morning"
+    assert _deadline_stage(now + timedelta(days=6), now) is None
+    assert _deadline_stage(now + timedelta(hours=20), now) is None
     assert _deadline_stage(now + timedelta(minutes=45), now) == "1h"
 
 
@@ -548,7 +549,7 @@ def test_telegram_webhook_owner_only(monkeypatch):
             assert r_stranger.json()["status"] == "ignored"
             assert len(inbox_store) == 0
 
-            # Owner chat_id -> saved
+            # Owner chat_id -> saved silently for background execution
             r_ok = await client.post(
                 "/telegram/webhook",
                 headers={"X-Telegram-Bot-Api-Secret-Token": "wh-sec"},
@@ -557,7 +558,7 @@ def test_telegram_webhook_owner_only(monkeypatch):
             assert r_ok.status_code == 200
             assert r_ok.json()["status"] == "saved"
             assert len(inbox_store) == 1
-            assert sent_msgs == [("99999", "Saved to Bingo!")]
+            assert sent_msgs == []
 
     asyncio.run(run())
 
@@ -619,9 +620,79 @@ def test_ping_no_db_and_next_deadline_wake(monkeypatch):
 
     asyncio.run(run())
 
-    # Exact-minute wake milestone selection
+    # Exact-minute wake milestone selection (Tier A: 1h before and missed)
     due = datetime(2026, 12, 20, 17, 0, tzinfo=IST)
-    assert scheduler_service._next_deadline_wake(due, due - timedelta(days=10)) == due - timedelta(days=7)
-    assert scheduler_service._next_deadline_wake(due, due - timedelta(days=2)) == due - timedelta(days=1)
-    assert scheduler_service._next_deadline_wake(due, datetime(2026, 12, 20, 10, 0, tzinfo=IST)) == due - timedelta(hours=1)
+    assert scheduler_service._next_deadline_wake(due, due - timedelta(days=10)) == due - timedelta(hours=1)
+    assert scheduler_service._next_deadline_wake(due, due - timedelta(minutes=30)) == due + timedelta(seconds=5)
+    assert scheduler_service._next_deadline_wake(due, due + timedelta(minutes=5)) == due + timedelta(minutes=5)
     scheduler_service.trigger_schedule_refresh()
+
+
+def test_telegram_background_action_routing(monkeypatch):
+    from uuid import uuid4
+    from app.ai_clients import TelegramMessageIntent, TelegramPlanAction
+
+    executed_calls = []
+
+    class DummyCur:
+        def __init__(self, row):
+            self.row = row
+
+        def execute(self, sql, params=None):
+            return None
+
+        def fetchone(self):
+            return self.row
+
+        def fetchall(self):
+            return []
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    class DummyConn:
+        def __init__(self, row):
+            self.row = row
+
+        def cursor(self):
+            return DummyCur(self.row)
+
+        def commit(self):
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+    inbox_id = uuid4()
+    fake_row = {
+        "id": inbox_id,
+        "user_id": "owner",
+        "raw_text": "delete Wash my bag",
+        "source": "telegram",
+        "status": "new",
+    }
+    monkeypatch.setattr(worker, "get_connection", lambda: DummyConn(fake_row))
+    monkeypatch.setattr(
+        worker,
+        "interpret_telegram_message",
+        lambda *args, **kwargs: TelegramMessageIntent(
+            mode="action",
+            actions=[TelegramPlanAction(action="drop", query="Wash my bag")],
+        ),
+    )
+    monkeypatch.setattr(
+        worker,
+        "execute_plan_action",
+        lambda **kw: executed_calls.append(kw) or {"status": "dropped"},
+    )
+
+    assert worker.process_inbox_item(inbox_id) is True
+    assert len(executed_calls) == 1
+    assert executed_calls[0]["action"] == "drop"
+    assert executed_calls[0]["query"] == "Wash my bag"

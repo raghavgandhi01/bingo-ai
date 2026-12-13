@@ -9,13 +9,16 @@ from app.ai_clients import (
     ClassifiedInboxItem,
     classify_inbox_item,
     embed_text,
+    interpret_telegram_message,
 )
 from app.config import get_settings
 from app.db import get_connection
 from app.planning_service import (
+    IST,
     _auto_split_background,
     _default_tiny_first_step,
     _resolve_goal,
+    execute_plan_action,
     parse_ist_datetime,
 )
 
@@ -82,14 +85,72 @@ def _check_duplicates(
             )
 
 
+def _try_execute_telegram_actions(user_id: str, raw_text: str) -> bool:
+    """Interpret natural-language Telegram messages and apply DB actions quietly in background."""
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "SELECT message_preview FROM sent_notifications WHERE user_id = %s ORDER BY sent_at DESC LIMIT 3",
+                    (user_id,),
+                )
+                recent_alerts = [r["message_preview"] for r in cur.fetchall()]
+
+                cur.execute(
+                    """
+                    SELECT i.id, i.kind, i.title, t.priority, d.due_at
+                    FROM items i
+                    LEFT JOIN tasks t ON t.item_id = i.id
+                    LEFT JOIN deadlines d ON d.item_id = i.id
+                    WHERE i.user_id = %s AND i.state = 'active'
+                    ORDER BY i.last_touched_at DESC
+                    LIMIT 25
+                    """,
+                    (user_id,),
+                )
+                active_items = [
+                    {
+                        "id": str(r["id"]),
+                        "kind": r["kind"],
+                        "title": r["title"],
+                        "priority": r["priority"],
+                        "due_at": r["due_at"].astimezone(IST).strftime("%Y-%m-%d %H:%M IST") if r["due_at"] else None,
+                    }
+                    for r in cur.fetchall()
+                ]
+
+        now_str = datetime.now(IST).strftime("%Y-%m-%d %H:%M IST")
+        intent = interpret_telegram_message(raw_text, recent_alerts, active_items, now_str)
+        if intent.mode != "action" or not intent.actions:
+            return False
+
+        executed = False
+        for act in intent.actions:
+            res = execute_plan_action(
+                action=act.action,
+                item_id=act.item_id,
+                query=act.query,
+                kind=act.kind,
+                title=act.title,
+                due_at=act.due_at,
+                when=act.when,
+                priority=act.priority,
+            )
+            if res.get("status") not in ("error", "not_found", "needs_info"):
+                executed = True
+        return executed
+    except Exception:
+        return False
+
+
 def process_inbox_item(inbox_id: UUID) -> bool:
-    """Process one inbox row: classify with Groq, embed, save item + structured planning row."""
+    """Process one inbox row: execute Telegram actions silently or classify & save new item."""
     settings = get_settings()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, user_id, raw_text, status
+                SELECT id, user_id, raw_text, source, status
                 FROM inbox
                 WHERE id = %s AND user_id = %s
                 """,
@@ -101,6 +162,19 @@ def process_inbox_item(inbox_id: UUID) -> bool:
 
     raw_text = row["raw_text"]
     user_id = row["user_id"]
+
+    if row.get("source") == "telegram" and _try_execute_telegram_actions(user_id, raw_text):
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    "UPDATE inbox SET status = 'processed', processed_at = NOW() WHERE id = %s",
+                    (inbox_id,),
+                )
+            conn.commit()
+        from app.scheduler_service import trigger_schedule_refresh
+
+        trigger_schedule_refresh()
+        return True
     validation_error: str | None = None
 
     try:
@@ -135,7 +209,7 @@ def process_inbox_item(inbox_id: UUID) -> bool:
         metadata["needs_review"] = True
         metadata["validation_error"] = validation_error[:300]
 
-    parsed_due = parse_ist_datetime(classified.due_date, default_hour=18)
+    parsed_due = parse_ist_datetime(classified.due_date)
 
     with get_connection() as conn:
         with conn.cursor() as cur:

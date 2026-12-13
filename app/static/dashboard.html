@@ -1310,9 +1310,9 @@ function renderList() {
     goals: ['Goals', 'Active ongoing goals'],
     deadlines: ['Deadlines', 'Due today, upcoming, and missed'],
     research: ['Research', 'Saved findings and sources'],
-    dump: ['Dump', 'Raw ideas and 3-day cyclic thoughts'],
-    wins: ['Completed Wins', 'Everything you checked off'],
-    history: ['Archived History', '1-line recall for 60-day dormant items'],
+    dump: ['Dump', 'Raw ideas (3-day past-10d digest)'],
+    wins: ['Completed Wins', 'Everything you finished'],
+    history: ['Archived History', '1-line recall memory'],
     base: ['Base Layer', 'Personal rules, facts, and people'],
   };
   const [h, sub] = titleMap[CURRENT_CAT] || [CURRENT_CAT, ''];
@@ -1388,8 +1388,6 @@ function renderList() {
     } else if (it.kind === 'deadline') {
       const dueTxt = `${it.deadline_status === 'missed' ? 'Missed · ' : ''}${it.due_at || ''}`;
       pills.push(`<span class="pill ${it.deadline_status === 'missed' ? 'pill-missed' : 'pill-honey'}" title="${esc(dueTxt)}">${esc(dueTxt)}</span>`);
-    } else if (it.state === 'dormant') {
-      pills.push(`<span class="pill pill-secondary">dormant</span>`);
     } else {
       (it.labels && it.labels.length ? it.labels : [it.department]).slice(0, 2).forEach(l =>
         pills.push(`<span class="pill pill-honey" title="${esc(l)}">${esc(l)}</span>`)
@@ -1511,18 +1509,9 @@ function renderInspector(it) {
     ` : ''}
 
     ${(it.department === 'dump' || it.department === 'research') ? `
-      <div class="row-2">
-        <div class="field">
-          <label for="edState">State</label>
-          <select id="edState" class="select">
-            <option value="active" ${it.state === 'active' ? 'selected' : ''}>Active (3-day cycle)</option>
-            <option value="dormant" ${it.state === 'dormant' ? 'selected' : ''}>Dormant (sleeping)</option>
-          </select>
-        </div>
-        <div class="field">
-          <label for="edLabels">Labels (comma)</label>
-          <input id="edLabels" class="input" value="${esc((it.labels || []).join(', '))}" />
-        </div>
+      <div class="field">
+        <label for="edLabels">Labels (comma)</label>
+        <input id="edLabels" class="input" value="${esc((it.labels || []).join(', '))}" />
       </div>
     ` : ''}
 
@@ -1547,7 +1536,7 @@ function renderInspector(it) {
     <div class="inspector-actions">
       <button class="btn btn-primary" onclick="saveItem('${it.id}', '${it.kind}', '${it.department}')">Save</button>
       <button class="btn btn-sage" onclick="completeItem('${it.id}')">✓ Done</button>
-      <button class="btn btn-danger" onclick="dropItem('${it.id}')">Drop</button>
+      <button class="btn btn-danger" onclick="dropItem('${it.id}')">Delete</button>
     </div>
   `;
 }
@@ -1572,7 +1561,6 @@ async function saveItem(id, kind, dept) {
     payload.importance = document.getElementById('edImp').value;
   }
   if (dept === 'dump' || dept === 'research') {
-    payload.state = document.getElementById('edState').value;
     payload.labels = document.getElementById('edLabels').value.split(',').map(s => s.trim()).filter(Boolean);
   }
   try {

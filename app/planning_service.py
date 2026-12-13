@@ -33,7 +33,9 @@ def _vector_literal(vec: list[float] | None) -> str | None:
     return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
 
 
-def parse_ist_datetime(raw: str | None, default_hour: int = 18) -> datetime | None:
+def parse_ist_datetime(
+    raw: str | None, default_hour: int = 23, default_minute: int = 59
+) -> datetime | None:
     """Parse an ISO date/datetime or simple relative string into IST timestamptz."""
     if not raw or not raw.strip():
         return None
@@ -42,15 +44,15 @@ def parse_ist_datetime(raw: str | None, default_hour: int = 18) -> datetime | No
     now = _now_ist()
 
     if lower == "today":
-        return now.replace(hour=default_hour, minute=0, second=0, microsecond=0)
+        return now.replace(hour=default_hour, minute=default_minute, second=0, microsecond=0)
     if lower == "tomorrow":
         return (now + timedelta(days=1)).replace(
-            hour=default_hour, minute=0, second=0, microsecond=0
+            hour=default_hour, minute=default_minute, second=0, microsecond=0
         )
     m_days = re.fullmatch(r"in\s+(\d+)\s+days?", lower)
     if m_days:
         return (now + timedelta(days=int(m_days.group(1)))).replace(
-            hour=default_hour, minute=0, second=0, microsecond=0
+            hour=default_hour, minute=default_minute, second=0, microsecond=0
         )
     m_hours = re.fullmatch(r"in\s+(\d+)\s+hours?", lower)
     if m_hours:
@@ -59,7 +61,7 @@ def parse_ist_datetime(raw: str | None, default_hour: int = 18) -> datetime | No
     # Date-only YYYY-MM-DD
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         dt = datetime.strptime(text, "%Y-%m-%d")
-        return dt.replace(hour=default_hour, minute=0, second=0, tzinfo=IST)
+        return dt.replace(hour=default_hour, minute=default_minute, second=0, tzinfo=IST)
 
     # Full ISO datetime
     normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
@@ -231,8 +233,9 @@ def _record_plan_version(cur, user_id: str, item_id: UUID, old_core: str, reason
     )
 
 
-def get_today_snapshot(user_id: str) -> dict:
-    """Return clean Today view (all open primary tasks, due/missed deadlines, low-Today flag)."""
+def get_today_snapshot(user_id: str, now_ist: datetime | None = None) -> dict:
+    """Return clean Today view (all open primary tasks, due/48h/missed deadlines, low-Today flag)."""
+    ref_now = (now_ist or _now_ist()).astimezone(IST)
     with get_connection() as conn:
         with conn.cursor() as cur:
             # Flag any past-due open deadlines as 'missed' (never silently move due_at)
@@ -240,9 +243,9 @@ def get_today_snapshot(user_id: str) -> dict:
                 """
                 UPDATE deadlines
                 SET status = 'missed'
-                WHERE user_id = %s AND status = 'open' AND due_at < NOW()
+                WHERE user_id = %s AND status = 'open' AND due_at < %s
                 """,
-                (user_id,),
+                (user_id, ref_now),
             )
 
             # ALL open primary tasks (titles + goal/everyday tag only — no sub-steps, no tiny first step)
@@ -277,8 +280,10 @@ def get_today_snapshot(user_id: str) -> dict:
                 """,
                 (user_id,),
             )
-            today_ist_date = _now_ist().date()
+            now_ist = ref_now
+            today_ist_date = now_ist.date()
             deadlines_due_today = []
+            deadlines_under_48h = []
             upcoming_deadlines = []
             open_deadlines = []
             missed_deadlines = []
@@ -294,6 +299,9 @@ def get_today_snapshot(user_id: str) -> dict:
                     missed_deadlines.append(entry)
                 else:
                     open_deadlines.append(entry)
+                    delta_sec = (due_ist - now_ist).total_seconds()
+                    if 0 <= delta_sec <= 48 * 3600:
+                        deadlines_under_48h.append(entry)
                     if due_ist.date() == today_ist_date:
                         deadlines_due_today.append(entry)
                     else:
@@ -319,10 +327,38 @@ def get_today_snapshot(user_id: str) -> dict:
             else None
         ),
         "deadlines_due_today": deadlines_due_today,
+        "deadlines_under_48h": deadlines_under_48h,
         "upcoming_deadlines": upcoming_deadlines,
         "open_deadlines": open_deadlines,
         "missed_deadlines": missed_deadlines,
     }
+
+
+def get_top_secondary_tasks(user_id: str, limit: int = 5) -> list[dict]:
+    """Return top open secondary tasks to suggest pulling into Today when < 3 primary."""
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT i.id, i.title, g.title AS goal_title
+                FROM tasks t
+                JOIN items i ON i.id = t.item_id
+                LEFT JOIN items g ON g.id = t.goal_id
+                LEFT JOIN deadlines d ON d.item_id = t.deadline_id
+                WHERE t.user_id = %s AND t.status = 'open' AND t.priority = 'secondary'
+                ORDER BY d.due_at ASC NULLS LAST, i.created_at ASC
+                LIMIT %s
+                """,
+                (user_id, limit),
+            )
+            return [
+                {
+                    "id": str(r["id"]),
+                    "title": r["title"],
+                    "tag": r["goal_title"] or "everyday",
+                }
+                for r in cur.fetchall()
+            ]
 
 
 def get_full_overview(user_id: str) -> dict:
@@ -420,7 +456,7 @@ def _handle_add(
     vec_str = None
 
     if kind == "deadline":
-        parsed_due = parse_ist_datetime(due_at, default_hour=18)
+        parsed_due = parse_ist_datetime(due_at)
         if not parsed_due:
             return {
                 "status": "needs_info",
@@ -605,7 +641,7 @@ def _handle_update(
 
             # 1. Moved deadline -> replace due_at directly (no plan_versions clutter)
             if row["kind"] == "deadline" and due_at:
-                parsed_due = parse_ist_datetime(due_at, default_hour=18)
+                parsed_due = parse_ist_datetime(due_at)
                 if not parsed_due:
                     return {"status": "needs_info", "message": "Could not parse new deadline date/time."}
                 cur.execute(
@@ -632,21 +668,12 @@ def _handle_update(
 
             new_title = title.strip()[:160] if title and title.strip() else row["title"]
             new_summary = summary.strip()[:600] if summary and summary.strip() else row["summary"]
-
-            # 3. Dormant / Active toggle (for Dump / Research)
-            new_state = row["state"]
-            resurface_sql = ""
-            if state in ("dormant", "active"):
-                new_state = state
-                if state == "dormant":
-                    resurface_sql = ", next_resurface_at = NULL"
-                elif row["department"] in ("dump", "research"):
-                    resurface_sql = ", next_resurface_at = NOW() + INTERVAL '3 days'"
+            new_state = "active" if state == "active" else row["state"]
 
             cur.execute(
-                f"""
+                """
                 UPDATE items
-                SET title = %s, summary = %s, state = %s, last_touched_at = NOW(){resurface_sql}
+                SET title = %s, summary = %s, state = %s, last_touched_at = NOW()
                 WHERE id = %s
                 """,
                 (new_title, new_summary, new_state, tid),
@@ -1048,7 +1075,7 @@ def _handle_set_ping(
     due_at: str | None = None,
     when: str | None = None,
 ) -> dict:
-    parsed = parse_ist_datetime(due_at or when, default_hour=10)
+    parsed = parse_ist_datetime(due_at or when, default_hour=10, default_minute=0)
     if not parsed:
         return {"status": "needs_info", "message": "Please provide a valid date/time for the ping."}
 

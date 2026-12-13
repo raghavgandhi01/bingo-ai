@@ -70,3 +70,14 @@ Every design or scope decision is recorded here with date, what was decided, why
   3. Completed `OWNER_GUIDE.md` and final `BIBLE.md` review. Simple web dashboard deferred to discuss next.
 - **Why:** Owner confirmed 1-line `history` + nightly Drive backups already solve storage and safety cleanly without risking Groq compression dropping details.
 - **Approved by:** Owner
+
+## 2026-12-13 — Redesigned Telegram Scheduler, Silent Background Actions, `23:59` Default, and Removing `dormant`
+- **What:**
+  1. **Tier A Instant Alerts:** Standalone Telegram alerts fire ONLY at the target minute for custom `ping_at`, **`1h before`** deadlines, and **`Missed`** deadlines (removed separate `7d / 3d / 1d / morning` sweeps).
+  2. **Daily Briefs (`09:00, 14:00, 20:30 IST`):** Thrice-daily summary shows Today's primary tasks + only deadlines due **under 48 hours** (plus missed).
+  3. **6-Hour Low-Today Check (Option B):** Standalone Telegram check every 6h when Today has `< 3` primary tasks, listing 3–5 top secondary candidates to pull in.
+  4. **Every 3 Days (10:00 IST):** One Full Overview message (active Goals + all Deadlines) + one combined Dump & Research digest covering items from the **past 10 days**.
+  5. **Dateless Deadline Default:** Date-only deadlines default to **`23:59 IST`** (end of night); explicit times are preserved.
+  6. **Silent Background Telegram Actions:** Messages sent to the Telegram bot execute real DB actions (finish, delete, move deadline, promote, ping, or capture new) quietly in the background without chatty replies.
+  7. **Removed `dormant`:** Replaced dormant tracking with the automatic 10-day window on Dump/Research digests; kept **Finish (`✓ Done`)** -> Wins and **Delete (`Drop`)** -> clean removal without adding a Win.
+- **Approved by:** Owner

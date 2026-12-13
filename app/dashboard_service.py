@@ -246,7 +246,7 @@ def update_dashboard_item(item_id: UUID, payload: dict) -> dict:
             new_title = (payload.get("title") or row["title"]).strip()[:160]
             new_summary = payload.get("summary") if payload.get("summary") is not None else row["summary"]
             new_content = payload.get("content") if payload.get("content") is not None else row["content"]
-            new_state = payload.get("state") if payload.get("state") in ("active", "dormant", "inactive") else row["state"]
+            new_state = "active" if payload.get("state") == "active" else row["state"]
             new_labels = payload.get("labels") if isinstance(payload.get("labels"), list) else row["labels"]
 
             if row["kind"] in ("goal", "task") and (new_title != row["title"] or new_summary != row["summary"]):
@@ -266,7 +266,7 @@ def update_dashboard_item(item_id: UUID, payload: dict) -> dict:
             elif row["kind"] == "deadline":
                 imp = payload.get("importance") if payload.get("importance") in ("low", "normal", "high", "critical") else None
                 if payload.get("due_at"):
-                    parsed = parse_ist_datetime(payload["due_at"], default_hour=18)
+                    parsed = parse_ist_datetime(payload["due_at"])
                     if not parsed:
                         conn.rollback()
                         return {

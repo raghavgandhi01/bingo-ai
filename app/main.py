@@ -228,8 +228,7 @@ def run_tick(_: str = Depends(require_owner)) -> dict:
 
 @app.post("/telegram/webhook")
 def telegram_webhook(payload: dict, request: Request) -> dict:
-    """Receive Telegram updates; accept ONLY the owner's chat_id and save to inbox."""
-    from app.notifier import get_sender
+    """Receive Telegram updates; accept ONLY the owner's chat_id and process silently in background."""
     from app.worker import trigger_background_process
 
     s = get_settings()
@@ -266,7 +265,6 @@ def telegram_webhook(payload: dict, request: Request) -> dict:
         conn.commit()
 
     trigger_background_process(inbox_id)
-    get_sender().send(chat_id, "Saved to Bingo!")
     return {"status": "saved", "inbox_id": str(inbox_id)}
 
 
