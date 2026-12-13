@@ -224,6 +224,9 @@ def create_dashboard_item(payload: dict) -> dict:
             )
             new_id = cur.fetchone()["id"]
         conn.commit()
+    from app.scheduler_service import trigger_schedule_refresh
+
+    trigger_schedule_refresh()
     return {"status": "added", "id": str(new_id), "kind": item_kind, "department": dept}
 
 
@@ -299,6 +302,9 @@ def update_dashboard_item(item_id: UUID, payload: dict) -> dict:
                         (prio, gid, bucket, tiny or _default_tiny_first_step(new_title), Jsonb(steps), item_id),
                     )
         conn.commit()
+    from app.scheduler_service import trigger_schedule_refresh
+
+    trigger_schedule_refresh()
     return {"status": "updated", "id": str(item_id)}
 
 

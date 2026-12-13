@@ -598,3 +598,30 @@ def test_dashboard_auth_and_page(monkeypatch):
             assert set(r_ok.json().keys()) == {"items", "links", "wins", "history", "base_layer"}
 
     asyncio.run(run())
+
+
+def test_ping_no_db_and_next_deadline_wake(monkeypatch):
+    from datetime import datetime, timedelta
+    from app import scheduler_service
+    from app.planning_service import IST
+
+    def fail_db():
+        raise AssertionError("GET /ping must never touch Neon DB")
+
+    monkeypatch.setattr(app_main, "get_connection", fail_db)
+
+    async def run():
+        transport = httpx.ASGITransport(app=app_main.app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r = await client.get("/ping")
+            assert r.status_code == 200
+            assert r.json() == {"status": "ok"}
+
+    asyncio.run(run())
+
+    # Exact-minute wake milestone selection
+    due = datetime(2026, 12, 20, 17, 0, tzinfo=IST)
+    assert scheduler_service._next_deadline_wake(due, due - timedelta(days=10)) == due - timedelta(days=7)
+    assert scheduler_service._next_deadline_wake(due, due - timedelta(days=2)) == due - timedelta(days=1)
+    assert scheduler_service._next_deadline_wake(due, datetime(2026, 12, 20, 10, 0, tzinfo=IST)) == due - timedelta(hours=1)
+    scheduler_service.trigger_schedule_refresh()

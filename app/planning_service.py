@@ -1079,6 +1079,13 @@ def _handle_set_ping(
     }
 
 
+def _notify_scheduler() -> None:
+    """Refresh in-memory wake timer without introducing circular imports."""
+    from app.scheduler_service import trigger_schedule_refresh
+
+    trigger_schedule_refresh()
+
+
 def execute_plan_action(
     action: str,
     item_id: str | None = None,
@@ -1099,9 +1106,10 @@ def execute_plan_action(
     """Route manage_plan actions cleanly."""
     user_id = get_settings().owner_user_id
     act = (action or "").strip().lower()
+    result: dict | None = None
 
     if act == "add":
-        return _handle_add(
+        result = _handle_add(
             user_id=user_id,
             title=title or query or "",
             kind=kind or "task",
@@ -1113,8 +1121,8 @@ def execute_plan_action(
             estimated_minutes=estimated_minutes,
             summary=summary or "",
         )
-    if act == "update":
-        return _handle_update(
+    elif act == "update":
+        result = _handle_update(
             user_id=user_id,
             item_id=item_id,
             query=query,
@@ -1127,30 +1135,32 @@ def execute_plan_action(
             state=state,
             proposal_id=proposal_id,
         )
-    if act == "complete":
-        return _handle_complete(user_id=user_id, item_id=item_id, query=query or title, kind=kind)
-    if act == "drop":
-        return _handle_drop(
+    elif act == "complete":
+        result = _handle_complete(user_id=user_id, item_id=item_id, query=query or title, kind=kind)
+    elif act == "drop":
+        result = _handle_drop(
             user_id=user_id, item_id=item_id, query=query or title, kind=kind, when=when
         )
-    if act == "split":
+    elif act in ("split", "show_substeps"):
         return _handle_split(user_id=user_id, item_id=item_id, query=query or title, show_steps=True)
-    if act == "show_substeps":
-        return _handle_split(user_id=user_id, item_id=item_id, query=query or title, show_steps=True)
-    if act in ("focus", "next_step"):
+    elif act in ("focus", "next_step"):
         return _handle_focus(user_id=user_id, item_id=item_id, query=query or title)
-    if act == "suggest_today":
+    elif act == "suggest_today":
         return _handle_suggest_today(user_id=user_id)
-    if act == "approve_today":
-        return _handle_approve_today(user_id=user_id, item_id=item_id, query=query or title)
-    if act in ("set_ping", "set_reminder"):
-        return _handle_set_ping(
+    elif act == "approve_today":
+        result = _handle_approve_today(user_id=user_id, item_id=item_id, query=query or title)
+    elif act in ("set_ping", "set_reminder"):
+        result = _handle_set_ping(
             user_id=user_id, item_id=item_id, query=query or title, due_at=due_at, when=when
         )
-    return {
-        "status": "error",
-        "message": (
-            f"Unknown action '{action}'. Use one of: add, update, complete, drop, "
-            "split, show_substeps, focus, suggest_today, approve_today, set_ping."
-        ),
-    }
+    else:
+        return {
+            "status": "error",
+            "message": (
+                f"Unknown action '{action}'. Use one of: add, update, complete, drop, "
+                "split, show_substeps, focus, suggest_today, approve_today, set_ping."
+            ),
+        }
+
+    _notify_scheduler()
+    return result

@@ -1,8 +1,9 @@
-name: 5-Minute Proactive Scheduler
+name: Backup Proactive Scheduler Safety Net
 
 on:
   schedule:
-    - cron: "*/5 * * * *"
+    # Render runs exact-minute event timers in RAM; this 2-hour backup net catches restarts
+    - cron: "0 */2 * * *"
   workflow_dispatch:
 
 jobs:

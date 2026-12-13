@@ -234,6 +234,9 @@ def process_inbox_item(inbox_id: UUID) -> bool:
             )
         conn.commit()
 
+    from app.scheduler_service import trigger_schedule_refresh
+
+    trigger_schedule_refresh()
     if classified.kind == "task" and classified.estimated_minutes and classified.estimated_minutes > 30:
         threading.Thread(
             target=_auto_split_background,

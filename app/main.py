@@ -1,5 +1,6 @@
 """FastAPI backend for Bingo AI (Phase 1 + Phase 2 MCP server)."""
 
+import asyncio
 import secrets
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -56,11 +57,23 @@ def require_owner(
 
 @asynccontextmanager
 async def lifespan(_: FastAPI):
-    """Initialize database schema and MCP session manager on startup."""
+    """Initialize database schema, background event timer, and MCP session manager."""
+    scheduler_task = None
     if get_settings().database_url:
         init_db()
-    async with mcp.session_manager.run():
-        yield
+        from app.scheduler_service import run_background_scheduler
+
+        scheduler_task = asyncio.create_task(run_background_scheduler())
+    try:
+        async with mcp.session_manager.run():
+            yield
+    finally:
+        if scheduler_task:
+            scheduler_task.cancel()
+            try:
+                await scheduler_task
+            except asyncio.CancelledError:
+                pass
 
 
 app = FastAPI(title="Bingo AI", version="0.2.0", lifespan=lifespan)
@@ -91,6 +104,12 @@ async def enforce_mcp_auth(request: Request, call_next):
 
 
 app.include_router(oauth_router)
+
+
+@app.get("/ping")
+def keep_alive_ping() -> dict:
+    """Public lightweight keep-alive endpoint for Render Free Tier (zero DB queries)."""
+    return {"status": "ok"}
 
 
 @app.get("/health", response_model=HealthResponse)

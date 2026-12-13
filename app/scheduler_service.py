@@ -9,6 +9,7 @@ Handles:
 - 3-day cyclic Dump/Research resurfacing.
 """
 
+import asyncio
 from datetime import datetime, timedelta
 from app.config import get_settings
 from app.db import get_connection
@@ -17,6 +18,19 @@ from app.notifier import MessageSender, get_sender
 from app.planning_service import IST, get_today_snapshot
 
 DEFAULT_BRIEF_HOURS = (9, 14, 20)
+
+_SCHEDULER_LOOP: asyncio.AbstractEventLoop | None = None
+_WAKE_EVENT: asyncio.Event | None = None
+
+
+def trigger_schedule_refresh() -> None:
+    """Wake the in-process scheduler loop safely after any schedule-affecting write."""
+    if _SCHEDULER_LOOP is None or _WAKE_EVENT is None or _SCHEDULER_LOOP.is_closed():
+        return
+    try:
+        _SCHEDULER_LOOP.call_soon_threadsafe(_WAKE_EVENT.set)
+    except RuntimeError:
+        pass
 
 
 def _is_quiet_hours(cur, user_id: str, now_ist: datetime) -> bool:
@@ -226,3 +240,135 @@ def run_scheduler_tick(
         conn.commit()
 
     return {"status": "ok", "sent": sent_count, "checked_at": now.isoformat()}
+
+
+def _next_deadline_wake(due_ist: datetime, now: datetime) -> datetime:
+    """Return the next exact timestamp when an open deadline needs a check."""
+    if due_ist <= now:
+        return now
+    milestones = [
+        due_ist - timedelta(days=7),
+        due_ist - timedelta(days=3),
+        due_ist - timedelta(days=1),
+        datetime.combine(due_ist.date(), datetime.min.time(), tzinfo=IST).replace(hour=9),
+        due_ist - timedelta(hours=1),
+        due_ist + timedelta(seconds=5),
+    ]
+    future = [m for m in milestones if now < m <= due_ist + timedelta(seconds=5)]
+    return min(future) if future else (due_ist + timedelta(seconds=5))
+
+
+def compute_next_wake_at(now_ist: datetime | None = None) -> datetime:
+    """Find the earliest future IST timestamp when Telegram/scheduler work is due."""
+    now = (now_ist or datetime.now(IST)).astimezone(IST)
+    s = get_settings()
+    user_id = s.owner_user_id
+    candidates: list[datetime] = []
+
+    today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+    tomorrow_start = today_start + timedelta(days=1)
+
+    with get_connection() as conn:
+        with conn.cursor() as cur:
+            # 1. Fixed 3x/day briefings (09:00, 14:00, 20:00 IST)
+            today_str = now.strftime("%Y-%m-%d")
+            for h in DEFAULT_BRIEF_HOURS:
+                start_win = today_start.replace(hour=h)
+                end_win = start_win + timedelta(minutes=30)
+                if now < end_win and not _already_sent(cur, f"brief:{today_str}:{h:02d}"):
+                    candidates.append(max(now, start_win))
+            candidates.append(tomorrow_start.replace(hour=DEFAULT_BRIEF_HOURS[0]))
+
+            # 2. 6-hour low-Today check (only if primary tasks < 3)
+            cur.execute(
+                "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = %s AND status = 'open' AND priority = 'primary'",
+                (user_id,),
+            )
+            if cur.fetchone()["cnt"] < 3:
+                slot_6h = (now.hour // 6) * 6
+                if not _already_sent(cur, f"low_today:{today_str}:{slot_6h:02d}"):
+                    candidates.append(now)
+                else:
+                    next_6h = slot_6h + 6
+                    base_day = tomorrow_start if next_6h >= 24 else today_start
+                    candidates.append(base_day.replace(hour=next_6h % 24))
+
+            # 3. Open deadlines (exact milestone transition)
+            cur.execute(
+                "SELECT due_at FROM deadlines WHERE user_id = %s AND status = 'open'",
+                (user_id,),
+            )
+            for row in cur.fetchall():
+                candidates.append(_next_deadline_wake(row["due_at"].astimezone(IST), now))
+
+            # 4. Custom pings on tasks & deadlines
+            cur.execute(
+                """
+                SELECT MIN(ping_at) AS next_ping FROM (
+                    SELECT ping_at FROM tasks WHERE user_id = %s AND status = 'open' AND ping_at IS NOT NULL
+                    UNION ALL
+                    SELECT ping_at FROM deadlines WHERE user_id = %s AND status IN ('open', 'missed') AND ping_at IS NOT NULL
+                ) p
+                """,
+                (user_id, user_id),
+            )
+            ping_row = cur.fetchone()
+            if ping_row and ping_row["next_ping"]:
+                candidates.append(max(now, ping_row["next_ping"].astimezone(IST)))
+
+            # 5. 3-day cyclic Dump/Research resurface
+            cur.execute(
+                """
+                SELECT MIN(next_resurface_at) AS next_res
+                FROM items
+                WHERE user_id = %s
+                  AND state = 'active'
+                  AND department IN ('dump', 'research')
+                  AND next_resurface_at IS NOT NULL
+                """,
+                (user_id,),
+            )
+            res_row = cur.fetchone()
+            if res_row and res_row["next_res"]:
+                candidates.append(max(now, res_row["next_res"].astimezone(IST)))
+
+    return min(candidates)
+
+
+async def run_background_scheduler() -> None:
+    """Sleep silently in RAM until the exact next scheduled event, saving Neon compute."""
+    global _SCHEDULER_LOOP, _WAKE_EVENT
+    _SCHEDULER_LOOP = asyncio.get_running_loop()
+    _WAKE_EVENT = asyncio.Event()
+
+    try:
+        while True:
+            try:
+                s = get_settings()
+                if not s.database_url or not s.telegram_owner_chat_id.strip():
+                    await asyncio.sleep(3600)
+                    continue
+
+                now = datetime.now(IST)
+                next_wake = await asyncio.to_thread(compute_next_wake_at, now)
+                delay = (next_wake - now).total_seconds()
+
+                if delay <= 2:
+                    await asyncio.to_thread(run_scheduler_tick)
+                    now = datetime.now(IST)
+                    next_wake = await asyncio.to_thread(compute_next_wake_at, now)
+                    delay = max(5.0, (next_wake - now).total_seconds())
+
+                timeout = min(delay, 6 * 3600.0)
+                _WAKE_EVENT.clear()
+                try:
+                    await asyncio.wait_for(_WAKE_EVENT.wait(), timeout=timeout)
+                except asyncio.TimeoutError:
+                    pass
+            except asyncio.CancelledError:
+                raise
+            except Exception:
+                await asyncio.sleep(60)
+    finally:
+        _SCHEDULER_LOOP = None
+        _WAKE_EVENT = None
