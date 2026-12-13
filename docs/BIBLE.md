@@ -40,7 +40,7 @@
 - `app/notifier.py` — Swappable `MessageSender` interface + `TelegramSender` with retries and failure logging.
 - `app/scheduler_service.py` — 5-minute proactive scheduler (3x/day briefs, 6h low-Today check, deadline ladder, missed-deadline flags, custom pings, 3-day Dump/Research cycle).
 - `app/dashboard_service.py` — Direct dashboard data & edit service (full items, links, wins, history, base_layer).
-- `app/static/dashboard.html` — Buttermilk 3-pane primary dashboard + 1-click 3D orange-neon neural mind map (`3d-force-graph`).
+- `app/static/dashboard.html` — `#FEEBBE` buttermilk + `#FFFDF9` card 3-pane primary dashboard (`IBM Plex Mono` + `DM Sans`) + 1-click deep-space 3D glowing neural constellation (`three` + `3d-force-graph`).
 - `.github/workflows/nightly.yml` — GitHub Actions nightly schedule (`02:30 IST`) calling `/cron/nightly` and `/cron/backup`.
 - `.github/workflows/tick.yml` — GitHub Actions 5-minute schedule calling `/cron/tick`.
 - `app/worker.py` — Background inbox processor (also creates structured task/deadline/goal rows & base facts), duplicate proposal detector, and 30-minute idle session closer.

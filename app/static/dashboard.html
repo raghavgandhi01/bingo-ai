@@ -6,36 +6,38 @@
   <title>Bingo — Personal Second Brain</title>
   <link rel="preconnect" href="https://fonts.googleapis.com" />
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600;1,9..40,400&family=Lora:ital,wght@0,500;0,600;1,400&display=swap" rel="stylesheet" />
+  <link href="https://fonts.googleapis.com/css2?family=DM+Sans:ital,opsz,wght@0,9..40,400;0,9..40,500;0,9..40,600&family=IBM+Plex+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
   <script src="https://unpkg.com/3d-force-graph@1.73.3/dist/3d-force-graph.min.js"></script>
   <style>
     :root {
-      --bg: #FAF3E0;
-      --sidebar: #F5ECD4;
-      --card: #FFFDF7;
-      --card-hover: #FFF9EB;
-      --border: #E6D9BC;
-      --ink: #2C251F;
-      --muted: #7C7063;
-      --sage: #487A5A;
-      --sage-bg: #E5F0E8;
-      --terra: #C56A42;
-      --terra-bg: #FBE9E0;
-      --slate: #4B667D;
-      --slate-bg: #E6EEF4;
-      --honey: #A67921;
-      --honey-bg: #F9EFD6;
+      --buttermilk: #FEEBBE;
+      --buttermilk-deep: #F9E0A4;
+      --card: #FFFDF9;
+      --inset: #FAF5E8;
+      --border: #E5D9BD;
+      --ink: #1F1C18;
+      --muted: #7E7467;
+      --online: #0E9F6E;
+      --sage: #3F7A58;
+      --sage-bg: #E6F2EA;
+      --terra: #C25E35;
+      --terra-bg: #FDECE4;
+      --slate: #4A6378;
+      --slate-bg: #EAF0F5;
+      --honey: #9A6E18;
+      --honey-bg: #FCF2D9;
       --danger: #B5473E;
       --danger-bg: #FCE8E6;
-      --radius: 12px;
+      --radius: 14px;
       --font-sans: 'DM Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-      --font-serif: 'Lora', Georgia, serif;
+      --font-mono: 'IBM Plex Mono', monospace;
     }
 
     * { box-sizing: border-box; margin: 0; padding: 0; }
     body {
       font-family: var(--font-sans);
-      background: var(--bg);
+      background: var(--buttermilk);
       color: var(--ink);
       height: 100vh;
       overflow: hidden;
@@ -49,79 +51,100 @@
       align-items: center;
       justify-content: center;
       padding: 20px;
+      background: var(--buttermilk);
     }
     .auth-card {
       background: var(--card);
       border: 1px solid var(--border);
       border-radius: 18px;
-      padding: 36px 32px;
+      padding: 34px 30px;
       max-width: 400px;
       width: 100%;
-      box-shadow: 0 12px 32px rgba(44, 37, 31, 0.06);
+      box-shadow: 0 12px 30px rgba(31, 28, 24, 0.06);
     }
-    .auth-card h1 { font-family: var(--font-serif); font-size: 26px; font-weight: 600; margin-bottom: 8px; }
-    .auth-card p { color: var(--muted); font-size: 14px; margin-bottom: 20px; line-height: 1.5; }
+    .auth-card h1 { font-size: 22px; font-weight: 600; margin-bottom: 6px; letter-spacing: -0.02em; }
+    .auth-card p { color: var(--muted); font-size: 13.5px; margin-bottom: 18px; line-height: 1.5; }
 
     /* App Shell */
-    #appShell { display: none; height: 100vh; flex-direction: column; }
+    #appShell {
+      display: none;
+      height: 100vh;
+      flex-direction: column;
+      background: var(--buttermilk);
+      padding: 12px;
+      gap: 12px;
+    }
 
     header.topbar {
-      height: 58px;
+      height: 56px;
       background: var(--card);
-      border-bottom: 1px solid var(--border);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
       display: flex;
       align-items: center;
       justify-content: space-between;
-      padding: 0 20px;
+      padding: 0 18px;
       gap: 12px;
       flex-shrink: 0;
     }
-    .brand { display: flex; align-items: baseline; gap: 10px; }
-    .brand h1 { font-family: var(--font-serif); font-size: 21px; font-weight: 600; letter-spacing: -0.02em; }
-    .brand span { font-size: 12px; color: var(--muted); }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .brand h1 { font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+    .online-badge {
+      font-family: var(--font-mono);
+      font-size: 12px;
+      color: var(--online);
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    .online-dot {
+      width: 7px; height: 7px; border-radius: 50%; background: var(--online);
+      display: inline-block;
+    }
 
-    .top-actions { display: flex; align-items: center; gap: 10px; }
+    .top-actions { display: flex; align-items: center; gap: 8px; }
     .search-box {
-      background: var(--bg);
+      background: var(--inset);
       border: 1px solid var(--border);
-      border-radius: 999px;
-      padding: 7px 14px;
+      border-radius: 10px;
+      padding: 7px 13px;
       font-family: var(--font-sans);
       font-size: 13.5px;
       color: var(--ink);
-      width: 230px;
+      width: 220px;
       outline: none;
     }
-    .search-box:focus { border-color: var(--terra); }
+    .search-box:focus { border-color: var(--terra); background: var(--card); }
 
     .btn {
       font-family: var(--font-sans);
       font-size: 13px;
       font-weight: 500;
       padding: 7px 14px;
-      border-radius: 9px;
+      border-radius: 10px;
       border: 1px solid var(--border);
       background: var(--card);
       color: var(--ink);
       cursor: pointer;
-      transition: all 0.15s ease;
+      transition: all 0.14s ease;
     }
-    .btn:hover { background: var(--card-hover); }
-    .btn-primary { background: var(--ink); color: #FFFDF7; border-color: var(--ink); }
+    .btn:hover { background: var(--inset); }
+    .btn-primary { background: var(--ink); color: #FFFDF9; border-color: var(--ink); }
     .btn-primary:hover { opacity: 0.9; background: var(--ink); }
     .btn-sage { background: var(--sage); color: #fff; border-color: var(--sage); }
     .btn-sage:hover { opacity: 0.92; background: var(--sage); }
     .btn-danger { background: var(--danger-bg); color: var(--danger); border-color: #F2C9C5; }
     .btn-neural {
-      background: #1A1410;
-      color: #FF8C3B;
-      border-color: #4D2C16;
-      font-weight: 600;
+      background: #110D0A;
+      color: #FF8A33;
+      border-color: #3D2212;
+      font-weight: 500;
     }
     .btn-neural.active {
       background: #FF6B1A;
-      color: #0D0906;
+      color: #090604;
       border-color: #FF6B1A;
+      font-weight: 600;
       box-shadow: 0 0 14px rgba(255, 107, 26, 0.35);
     }
 
@@ -130,25 +153,28 @@
       display: flex;
       flex: 1;
       min-height: 0;
+      gap: 12px;
       position: relative;
     }
 
     /* Left Sidebar */
     aside.sidebar {
-      width: 215px;
-      background: var(--sidebar);
-      border-right: 1px solid var(--border);
-      padding: 16px 12px;
+      width: 218px;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      padding: 14px 10px;
       display: flex;
       flex-direction: column;
       justify-content: space-between;
       flex-shrink: 0;
       overflow-y: auto;
     }
-    .nav-group { display: flex; flex-direction: column; gap: 4px; }
+    .nav-group { display: flex; flex-direction: column; gap: 3px; }
     .nav-label {
-      font-size: 11px;
-      font-weight: 600;
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
       text-transform: uppercase;
       letter-spacing: 0.06em;
       color: var(--muted);
@@ -159,28 +185,29 @@
       align-items: center;
       justify-content: space-between;
       width: 100%;
-      padding: 9px 12px;
-      border: none;
+      padding: 9px 11px;
+      border: 1px solid transparent;
       background: transparent;
-      border-radius: 9px;
+      border-radius: 10px;
       font-family: var(--font-sans);
       font-size: 14px;
       font-weight: 500;
       color: var(--ink);
       cursor: pointer;
       text-align: left;
-      transition: background 0.14s ease;
+      transition: all 0.14s ease;
     }
-    .nav-btn:hover { background: rgba(44, 37, 31, 0.06); }
+    .nav-btn:hover { background: var(--inset); }
     .nav-btn.active {
-      background: var(--card);
-      box-shadow: 0 1px 4px rgba(44, 37, 31, 0.07);
+      background: var(--buttermilk);
+      border-color: var(--border);
       font-weight: 600;
     }
     .nav-count {
-      font-size: 11.5px;
+      font-family: var(--font-mono);
+      font-size: 11px;
       color: var(--muted);
-      background: rgba(44, 37, 31, 0.07);
+      background: rgba(31, 28, 24, 0.06);
       padding: 1px 7px;
       border-radius: 999px;
     }
@@ -189,29 +216,37 @@
     main.list-pane {
       flex: 1;
       min-width: 280px;
-      padding: 20px 24px;
+      padding: 20px 22px;
       overflow-y: auto;
-      background: var(--bg);
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
     }
     .pane-header {
       display: flex;
       align-items: baseline;
       justify-content: space-between;
-      margin-bottom: 14px;
+      margin-bottom: 16px;
+      padding-bottom: 12px;
+      border-bottom: 1px solid var(--border);
     }
     .pane-header h2 {
-      font-family: var(--font-serif);
-      font-size: 24px;
+      font-size: 20px;
       font-weight: 600;
+      letter-spacing: -0.01em;
     }
-    .pane-header .subtitle { font-size: 13px; color: var(--muted); }
+    .pane-header .subtitle {
+      font-family: var(--font-mono);
+      font-size: 11.5px;
+      color: var(--muted);
+    }
 
     .item-list { display: flex; flex-direction: column; gap: 8px; }
     .item-row {
-      background: var(--card);
+      background: var(--inset);
       border: 1px solid var(--border);
-      border-radius: var(--radius);
-      padding: 13px 16px;
+      border-radius: 12px;
+      padding: 13px 15px;
       cursor: pointer;
       display: flex;
       align-items: center;
@@ -219,10 +254,11 @@
       gap: 12px;
       transition: all 0.14s ease;
     }
-    .item-row:hover { background: var(--card-hover); border-color: #D7C6A2; }
+    .item-row:hover { background: #FFFBF0; border-color: #D2C09C; }
     .item-row.selected {
-      border-color: var(--terra);
-      box-shadow: 0 0 0 2px rgba(197, 106, 66, 0.15);
+      background: var(--card);
+      border-color: var(--ink);
+      box-shadow: 0 2px 8px rgba(31, 28, 24, 0.06);
     }
     .item-title { font-size: 14.5px; font-weight: 500; line-height: 1.35; }
     .item-sub { font-size: 12.5px; color: var(--muted); margin-top: 3px; }
@@ -242,39 +278,47 @@
 
     /* Right Inspector Pane */
     aside.inspector {
-      width: 390px;
+      width: 385px;
       background: var(--card);
-      border-left: 1px solid var(--border);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
       padding: 20px;
       overflow-y: auto;
       display: flex;
       flex-direction: column;
-      gap: 14px;
+      gap: 13px;
       flex-shrink: 0;
     }
     .inspector-empty {
       margin: auto;
       text-align: center;
       color: var(--muted);
-      font-size: 14px;
+      font-size: 13.5px;
       padding: 24px;
-      line-height: 1.5;
+      line-height: 1.55;
     }
     .field { display: flex; flex-direction: column; gap: 5px; }
-    .field label { font-size: 11.5px; font-weight: 600; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
+    .field label {
+      font-family: var(--font-mono);
+      font-size: 10.5px;
+      font-weight: 500;
+      color: var(--muted);
+      text-transform: uppercase;
+      letter-spacing: 0.05em;
+    }
     .input, .textarea, .select {
       font-family: var(--font-sans);
       font-size: 13.5px;
-      padding: 8px 11px;
-      border-radius: 8px;
+      padding: 9px 12px;
+      border-radius: 10px;
       border: 1px solid var(--border);
-      background: #FFFDF9;
+      background: var(--inset);
       color: var(--ink);
       width: 100%;
       outline: none;
     }
-    .input:focus, .textarea:focus, .select:focus { border-color: var(--terra); }
-    .textarea { resize: vertical; min-height: 70px; line-height: 1.45; }
+    .input:focus, .textarea:focus, .select:focus { border-color: var(--ink); background: var(--card); }
+    .textarea { resize: vertical; min-height: 68px; line-height: 1.45; }
     .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 
     .conn-list { display: flex; flex-direction: column; gap: 6px; }
@@ -282,9 +326,9 @@
       display: flex;
       align-items: center;
       justify-content: space-between;
-      background: var(--bg);
+      background: var(--inset);
       border: 1px solid var(--border);
-      border-radius: 8px;
+      border-radius: 9px;
       padding: 6px 10px;
       font-size: 12.5px;
     }
@@ -297,7 +341,7 @@
     .inspector-actions {
       display: flex;
       gap: 8px;
-      padding-top: 8px;
+      padding-top: 10px;
       border-top: 1px solid var(--border);
       flex-wrap: wrap;
     }
@@ -307,23 +351,25 @@
       display: none;
       flex: 1;
       position: relative;
-      background: #07080D;
+      background: #030305;
+      border-radius: var(--radius);
+      border: 1px solid #2A1A10;
       overflow: hidden;
     }
     #graphContainer { width: 100%; height: 100%; }
     .neural-overlay {
       position: absolute;
-      top: 16px;
-      left: 16px;
+      top: 14px;
+      left: 14px;
       z-index: 10;
       display: flex;
       flex-wrap: wrap;
       gap: 6px;
-      background: rgba(13, 14, 22, 0.78);
-      backdrop-filter: blur(8px);
+      background: rgba(8, 8, 12, 0.72);
+      backdrop-filter: blur(10px);
       padding: 8px 10px;
       border-radius: 12px;
-      border: 1px solid rgba(255, 107, 26, 0.25);
+      border: 1px solid rgba(255, 110, 40, 0.25);
     }
     .neural-pill {
       font-family: var(--font-sans);
@@ -337,16 +383,46 @@
     }
     .neural-pill.active {
       background: #FF6B1A;
-      color: #0B0907;
+      color: #090604;
       border-color: #FF6B1A;
       font-weight: 600;
     }
+    .neural-controls {
+      position: absolute;
+      bottom: 16px;
+      left: 50%;
+      transform: translateX(-50%);
+      z-index: 10;
+      display: flex;
+      gap: 8px;
+      background: rgba(10, 8, 7, 0.78);
+      backdrop-filter: blur(10px);
+      padding: 7px 10px;
+      border-radius: 12px;
+      border: 1px solid rgba(255, 107, 26, 0.3);
+    }
+    .neural-ctrl-btn {
+      font-family: var(--font-sans);
+      font-size: 12px;
+      font-weight: 500;
+      padding: 6px 13px;
+      border-radius: 8px;
+      border: 1px solid rgba(255, 120, 40, 0.35);
+      background: rgba(255, 107, 26, 0.14);
+      color: #FFB47D;
+      cursor: pointer;
+    }
+    .neural-ctrl-btn:hover { background: rgba(255, 107, 26, 0.28); }
     .neural-hint {
       position: absolute;
-      bottom: 14px;
-      left: 16px;
-      color: rgba(255, 178, 125, 0.72);
-      font-size: 12px;
+      top: 16px;
+      right: 16px;
+      color: rgba(255, 195, 145, 0.7);
+      font-size: 11.5px;
+      background: rgba(8, 8, 12, 0.68);
+      padding: 7px 11px;
+      border-radius: 9px;
+      border: 1px solid rgba(255, 110, 40, 0.2);
       pointer-events: none;
       z-index: 10;
     }
@@ -356,7 +432,7 @@
       display: none;
       position: fixed;
       inset: 0;
-      background: rgba(44, 37, 31, 0.35);
+      background: rgba(31, 28, 24, 0.35);
       align-items: center;
       justify-content: center;
       z-index: 50;
@@ -372,24 +448,22 @@
       display: flex;
       flex-direction: column;
       gap: 12px;
-      box-shadow: 0 18px 40px rgba(44, 37, 31, 0.16);
+      box-shadow: 0 18px 40px rgba(31, 28, 24, 0.16);
     }
-    .modal-card h3 { font-family: var(--font-serif); font-size: 20px; }
+    .modal-card h3 { font-size: 19px; font-weight: 600; }
 
-    /* Responsive */
     @media (max-width: 960px) {
-      .workspace { flex-direction: column; }
+      #appShell { padding: 8px; gap: 8px; }
+      .workspace { flex-direction: column; gap: 8px; }
       aside.sidebar {
         width: 100%;
         flex-direction: row;
-        border-right: none;
-        border-bottom: 1px solid var(--border);
         padding: 8px;
         overflow-x: auto;
       }
       .nav-group { flex-direction: row; }
       .nav-label { display: none; }
-      aside.inspector { width: 100%; max-height: 46vh; border-left: none; border-top: 1px solid var(--border); }
+      aside.inspector { width: 100%; max-height: 45vh; }
     }
   </style>
 </head>
@@ -414,18 +488,18 @@
     <header class="topbar">
       <div class="brand">
         <h1>Bingo</h1>
-        <span id="statusText">Connected</span>
+        <span class="online-badge"><span class="online-dot"></span>Online</span>
       </div>
       <div class="top-actions">
         <input id="searchInput" class="search-box" placeholder="Filter items..." oninput="renderList()" />
         <button class="btn btn-primary" onclick="openNewModal()">+ New</button>
-        <button id="viewToggleBtn" class="btn btn-neural" onclick="toggleView()">3D Mind Map</button>
+        <button id="viewToggleBtn" class="btn btn-neural" onclick="toggleView()">3D Neural Map</button>
         <button class="btn" onclick="logout()">Sign out</button>
       </div>
     </header>
 
     <div class="workspace">
-      <!-- Left Sidebar (Conventional View) -->
+      <!-- Left Sidebar -->
       <aside class="sidebar" id="sidebarPane">
         <div>
           <div class="nav-label">Workspace</div>
@@ -437,7 +511,7 @@
         </div>
       </aside>
 
-      <!-- Center List Pane (Conventional View) -->
+      <!-- Center List Pane -->
       <main class="list-pane" id="listPane">
         <div class="pane-header">
           <div>
@@ -448,11 +522,15 @@
         <div class="item-list" id="itemList"></div>
       </main>
 
-      <!-- 3D Orange-Neon Neural Mind Map Pane -->
+      <!-- 3D Neural Constellation View -->
       <div id="neuralPane">
         <div class="neural-overlay" id="neuralFilters"></div>
+        <div class="neural-hint">Click any star-node to inspect &amp; edit · Drag to rotate</div>
         <div id="graphContainer"></div>
-        <div class="neural-hint">Drag to rotate · Scroll to zoom · Click any glowing node to inspect &amp; edit</div>
+        <div class="neural-controls">
+          <button class="neural-ctrl-btn" onclick="toggleOrbit()" id="orbitBtn">Pause Orbit</button>
+          <button class="neural-ctrl-btn" onclick="resetNeuralCam()">Reset Cam</button>
+        </div>
       </div>
 
       <!-- Shared Right-Hand Inspector / Editor -->
@@ -515,9 +593,13 @@
 let DATA = { items: [], links: [], wins: [], history: [], base_layer: [] };
 let CURRENT_CAT = 'today';
 let SELECTED_ID = null;
-let VIEW_MODE = 'conventional'; // 'conventional' | 'neural'
+let VIEW_MODE = 'conventional';
 let GRAPH = null;
 let NEURAL_FILTER = 'all';
+let AUTO_ORBIT = true;
+let ORBIT_ANGLE = 0;
+let ORBIT_TIMER = null;
+const SPRITE_CACHE = {};
 
 const PRIMARY_CATS = [
   { id: 'today', label: 'Today' },
@@ -526,11 +608,6 @@ const PRIMARY_CATS = [
   { id: 'deadlines', label: 'Deadlines' },
   { id: 'research', label: 'Research' },
   { id: 'dump', label: 'Dump' },
-];
-const SECONDARY_CATS = [
-  { id: 'wins', label: 'Wins' },
-  { id: 'history', label: 'History' },
-  { id: 'base', label: 'Base Layer' },
 ];
 
 function getToken() { return localStorage.getItem('bingo_owner_token') || ''; }
@@ -711,7 +788,7 @@ function renderInspector(it) {
   document.getElementById('inspectorPane').innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;">
       <span class="pill pill-honey">${esc(it.department)} · ${esc(it.kind)}</span>
-      <span style="font-size:11.5px;color:var(--muted);">Updated ${it.last_touched_at}</span>
+      <span style="font-family:var(--font-mono);font-size:11px;color:var(--muted);">${it.last_touched_at}</span>
     </div>
 
     <div class="field">
@@ -750,7 +827,7 @@ function renderInspector(it) {
       ${it.sub_steps && it.sub_steps.length ? `
         <div class="field">
           <label>Sub-Steps (${it.sub_steps.length})</label>
-          <div style="font-size:12.5px;color:var(--muted);line-height:1.5;background:var(--bg);padding:8px 10px;border-radius:8px;border:1px solid var(--border);">
+          <div style="font-size:12.5px;color:var(--muted);line-height:1.5;background:var(--inset);padding:8px 10px;border-radius:10px;border:1px solid var(--border);">
             ${it.sub_steps.map((s, idx) => `${idx + 1}. ${esc(s)}`).join('<br>')}
           </div>
         </div>` : ''}
@@ -903,24 +980,84 @@ async function createItem() {
   await refreshData();
 }
 
-/* View Toggle & 3D Orange-Neon Neural Mind Map */
+/* View Toggle & Radiant 3D Neural Constellation */
+function getGlowTexture(coreHex, midHex) {
+  const key = coreHex + '_' + midHex;
+  if (SPRITE_CACHE[key]) return SPRITE_CACHE[key];
+  const canvas = document.createElement('canvas');
+  canvas.width = 128;
+  canvas.height = 128;
+  const ctx = canvas.getContext('2d');
+  const g = ctx.createRadialGradient(64, 64, 2, 64, 64, 62);
+  g.addColorStop(0.0, '#FFFFFF');
+  g.addColorStop(0.16, coreHex);
+  g.addColorStop(0.42, midHex);
+  g.addColorStop(1.0, 'rgba(0,0,0,0)');
+  ctx.fillStyle = g;
+  ctx.fillRect(0, 0, 128, 128);
+  const tex = new THREE.CanvasTexture(canvas);
+  SPRITE_CACHE[key] = tex;
+  return tex;
+}
+
+function addStarfield(scene) {
+  const count = 900;
+  const pos = new Float32Array(count * 3);
+  for (let i = 0; i < count * 3; i++) {
+    pos[i] = (Math.random() - 0.5) * 1400;
+  }
+  const geo = new THREE.BufferGeometry();
+  geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  const mat = new THREE.PointsMaterial({
+    color: 0xFFE6C7,
+    size: 1.5,
+    transparent: true,
+    opacity: 0.55,
+  });
+  scene.add(new THREE.Points(geo, mat));
+}
+
 function toggleView() {
   VIEW_MODE = VIEW_MODE === 'conventional' ? 'neural' : 'conventional';
   const btn = document.getElementById('viewToggleBtn');
   const isNeural = VIEW_MODE === 'neural';
   btn.classList.toggle('active', isNeural);
-  btn.textContent = isNeural ? '← Back to Board' : '3D Mind Map';
+  btn.textContent = isNeural ? '← Back to Board' : '3D Neural Map';
   document.getElementById('sidebarPane').style.display = isNeural ? 'none' : 'flex';
   document.getElementById('listPane').style.display = isNeural ? 'none' : 'block';
   document.getElementById('neuralPane').style.display = isNeural ? 'block' : 'none';
-  if (isNeural) renderNeuralGraph();
+  if (isNeural) {
+    renderNeuralGraph();
+    startOrbit();
+  } else {
+    stopOrbit();
+  }
+}
+
+function startOrbit() {
+  stopOrbit();
+  ORBIT_TIMER = setInterval(() => {
+    if (!GRAPH || !AUTO_ORBIT || VIEW_MODE !== 'neural') return;
+    ORBIT_ANGLE += 0.004;
+    const dist = 230;
+    GRAPH.cameraPosition({ x: dist * Math.sin(ORBIT_ANGLE), y: 35, z: dist * Math.cos(ORBIT_ANGLE) });
+  }, 30);
+}
+function stopOrbit() {
+  if (ORBIT_TIMER) { clearInterval(ORBIT_TIMER); ORBIT_TIMER = null; }
+}
+function toggleOrbit() {
+  AUTO_ORBIT = !AUTO_ORBIT;
+  document.getElementById('orbitBtn').textContent = AUTO_ORBIT ? 'Pause Orbit' : 'Resume Orbit';
+}
+function resetNeuralCam() {
+  AUTO_ORBIT = true;
+  document.getElementById('orbitBtn').textContent = 'Pause Orbit';
+  if (GRAPH) GRAPH.cameraPosition({ x: 0, y: 30, z: 230 }, { x: 0, y: 0, z: 0 }, 700);
 }
 
 function renderNeuralGraph() {
-  const filterTabs = [
-    { id: 'all', label: 'All Nodes' },
-    ...PRIMARY_CATS,
-  ];
+  const filterTabs = [{ id: 'all', label: 'All Nodes' }, ...PRIMARY_CATS];
   document.getElementById('neuralFilters').innerHTML = filterTabs.map(f =>
     `<button class="neural-pill ${NEURAL_FILTER === f.id ? 'active' : ''}" onclick="setNeuralFilter('${f.id}')">${f.label}</button>`
   ).join('');
@@ -928,31 +1065,25 @@ function renderNeuralGraph() {
   const visibleItems = NEURAL_FILTER === 'all' ? DATA.items : filterItems(NEURAL_FILTER);
   const visibleIds = new Set(visibleItems.map(i => i.id));
 
-  const colorByType = (it) => {
-    if (it.kind === 'goal') return '#FF6B1A';
-    if (it.kind === 'deadline') return it.deadline_status === 'missed' ? '#FF3B30' : '#FF9F43';
-    if (it.kind === 'task') return it.priority === 'primary' ? '#FFB86C' : '#D97736';
-    if (it.department === 'research') return '#FF8533';
-    return '#B8652B';
+  const palette = (it) => {
+    if (it.kind === 'goal') return ['#FFD166', 'rgba(255, 110, 20, 0.55)', 22];
+    if (it.kind === 'deadline') return ['#FF6B35', 'rgba(255, 45, 20, 0.55)', 18];
+    if (it.kind === 'task') return it.priority === 'primary'
+      ? ['#FFBE6B', 'rgba(255, 120, 35, 0.5)', 15]
+      : ['#FF8844', 'rgba(220, 75, 20, 0.42)', 12];
+    if (it.department === 'research') return ['#FF9F43', 'rgba(255, 95, 25, 0.45)', 13];
+    return ['#FF5E3A', 'rgba(180, 45, 20, 0.4)', 11];
   };
-  const sizeByType = (it) => (it.kind === 'goal' ? 9 : it.kind === 'deadline' ? 7 : it.priority === 'primary' ? 6 : 4);
 
-  const nodes = visibleItems.map(it => ({
-    id: it.id,
-    name: it.title,
-    val: sizeByType(it),
-    color: colorByType(it),
-    raw: it,
-  }));
+  const nodes = visibleItems.map(it => {
+    const [core, mid, sz] = palette(it);
+    return { id: it.id, name: it.title, core, mid, sz, raw: it };
+  });
 
   const links = [];
   visibleItems.forEach(it => {
-    if (it.goal_id && visibleIds.has(it.goal_id)) {
-      links.push({ source: it.id, target: it.goal_id });
-    }
-    if (it.deadline_id && visibleIds.has(it.deadline_id)) {
-      links.push({ source: it.id, target: it.deadline_id });
-    }
+    if (it.goal_id && visibleIds.has(it.goal_id)) links.push({ source: it.id, target: it.goal_id });
+    if (it.deadline_id && visibleIds.has(it.deadline_id)) links.push({ source: it.id, target: it.deadline_id });
   });
   DATA.links.forEach(l => {
     if (visibleIds.has(l.from_item_id) && visibleIds.has(l.to_item_id)) {
@@ -963,28 +1094,42 @@ function renderNeuralGraph() {
   const container = document.getElementById('graphContainer');
   if (!GRAPH) {
     GRAPH = ForceGraph3D()(container)
-      .backgroundColor('#07080D')
-      .nodeLabel(n => `${n.name} (${n.raw.kind})`)
-      .nodeColor(n => n.color)
-      .nodeVal(n => n.val)
-      .nodeOpacity(0.95)
-      .linkColor(() => 'rgba(255, 120, 40, 0.35)')
-      .linkWidth(1.4)
+      .backgroundColor('#030305')
+      .showNavInfo(false)
+      .nodeLabel(n => `${n.name} · ${n.raw.kind}`)
+      .nodeThreeObject(n => {
+        const mat = new THREE.SpriteMaterial({
+          map: getGlowTexture(n.core, n.mid),
+          blending: THREE.AdditiveBlending,
+          transparent: true,
+          depthWrite: false,
+        });
+        const sprite = new THREE.Sprite(mat);
+        sprite.scale.set(n.sz, n.sz, 1);
+        return sprite;
+      })
+      .linkColor(() => 'rgba(255, 92, 38, 0.42)')
+      .linkWidth(0.75)
+      .linkOpacity(0.65)
       .linkDirectionalParticles(2)
       .linkDirectionalParticleSpeed(0.006)
-      .linkDirectionalParticleWidth(2.2)
-      .linkDirectionalParticleColor(() => '#FF9F43')
+      .linkDirectionalParticleWidth(1.6)
+      .linkDirectionalParticleColor(() => '#FFD166')
       .onNodeClick(node => {
+        AUTO_ORBIT = false;
+        document.getElementById('orbitBtn').textContent = 'Resume Orbit';
         SELECTED_ID = node.id;
         renderInspector(node.raw);
-        const dist = 85;
+        const dist = 90;
         const ratio = 1 + dist / Math.hypot(node.x || 1, node.y || 1, node.z || 1);
         GRAPH.cameraPosition(
           { x: (node.x || 0) * ratio, y: (node.y || 0) * ratio, z: (node.z || 0) * ratio },
           node,
-          800
+          750
         );
       });
+    addStarfield(GRAPH.scene());
+    GRAPH.d3Force('charge').strength(-90);
   }
   GRAPH.width(container.clientWidth).height(container.clientHeight).graphData({ nodes, links });
 }
