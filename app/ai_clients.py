@@ -232,10 +232,10 @@ def suggest_today_fast(
     deadlines: list[dict],
     timeout_seconds: float = 2.0,
 ) -> TodaySuggestionResult:
-    """Suggest secondary tasks to promote to primary when Today has < 3 tasks (2s limit)."""
-    needed = max(1, 3 - primary_count)
+    """Suggest secondary tasks to promote to primary when Today has < 2 tasks (2s limit)."""
+    needed = max(1, 2 - primary_count)
     system_prompt = (
-        f"Today needs at least {needed} more primary task(s). Pick up to {needed + 1} best candidate IDs "
+        f"Today needs at least {needed} more primary task(s). Pick up to 3 best candidate IDs "
         "from secondary_candidates (prioritize items serving upcoming deadlines or quick wins). "
         "Return JSON ONLY: {\"suggested_ids\": [\"...\"], \"reason\": \"...\"}."
     )

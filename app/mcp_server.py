@@ -374,7 +374,7 @@ def get_item(item_id: str) -> dict:
         "- 'drop': remove/delete an entry cleanly without adding a Win, or move a task out of Today to secondary (when='today').\n"
         "- 'split' / 'show_substeps': organize a big task into steps or view hidden sub-steps when asked.\n"
         "- 'focus': pick the single best task right now (or named task) and view its tiny 2-min first step.\n"
-        "- 'suggest_today': view all primary tasks in Today; if <3, suggest secondary tasks to promote.\n"
+        "- 'suggest_today': view all primary tasks in Today; if <2 (only 0 or 1 task), suggest secondary tasks to promote.\n"
         "- 'approve_today': promote approved secondary tasks into Today (primary).\n"
         "- 'set_ping': schedule a follow-up ping/bring-back date.\n"
         "Triggers on English/Hinglish/Hindi phrases like: 'add task', 'new deadline', 'create goal', 'make primary', "

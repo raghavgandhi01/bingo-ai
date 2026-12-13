@@ -6,7 +6,7 @@ Tier A (Exact-minute instant Telegram alerts):
 
 Tier B (Clean scheduled digests):
 - Thrice daily briefings at 09:00, 14:00, and 20:30 IST (Today tasks + deadlines <= 48h + missed)
-- Every 6 hours (00:00, 06:00, 12:00, 18:00 IST): if Today < 3 primary tasks, list 3-5 secondary options
+- Every 6 hours (00:00, 06:00, 12:00, 18:00 IST): if Today < 2 primary tasks, list 3-5 secondary options
 - Every 3 days (10:00 IST): Full Overview (active Goals + all Deadlines) and 1 combined Dump/Research digest (past 10 days)
 """
 
@@ -18,6 +18,7 @@ from app.lifecycle_service import _log_job
 from app.notifier import MessageSender, get_sender
 from app.planning_service import (
     IST,
+    LOW_TODAY_MIN_TASKS,
     get_full_overview,
     get_today_snapshot,
     get_top_secondary_tasks,
@@ -297,7 +298,7 @@ def run_scheduler_tick(
                         if _send_once(cur, active_sender, user_id, recipient, brief_key, msg):
                             sent_count += 1
 
-            # 4. Every 6 hours: Today < 3 primary -> list 3-5 secondary options
+            # 4. Every 6 hours: Today < 2 primary -> list 3-5 secondary options
             if snap["low_today"]:
                 slot_6h = (now.hour // 6) * 6
                 low_key = f"low_today:{today_str}:{slot_6h:02d}"
@@ -375,12 +376,12 @@ def compute_next_wake_at(now_ist: datetime | None = None) -> datetime:
                     candidates.append(max(now, start_win))
             candidates.append(tomorrow_start.replace(hour=DAILY_BRIEF_TIMES[0][0], minute=DAILY_BRIEF_TIMES[0][1]))
 
-            # 2. 6-hour low-Today check (only if primary tasks < 3)
+            # 2. 6-hour low-Today check (only if primary tasks < 2)
             cur.execute(
                 "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = %s AND status = 'open' AND priority = 'primary'",
                 (user_id,),
             )
-            if cur.fetchone()["cnt"] < 3:
+            if cur.fetchone()["cnt"] < LOW_TODAY_MIN_TASKS:
                 slot_6h = (now.hour // 6) * 6
                 if not _already_sent(cur, f"low_today:{today_str}:{slot_6h:02d}"):
                     candidates.append(now)

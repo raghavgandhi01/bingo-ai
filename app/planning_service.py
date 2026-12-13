@@ -21,6 +21,7 @@ from app.config import get_settings
 from app.db import get_connection
 
 IST = timezone(timedelta(hours=5, minutes=30))
+LOW_TODAY_MIN_TASKS = 2
 
 
 def _now_ist() -> datetime:
@@ -314,7 +315,7 @@ def get_today_snapshot(user_id: str, now_ist: datetime | None = None) -> dict:
             secondary_count = cur.fetchone()["cnt"]
         conn.commit()
 
-    low_today = len(primary_tasks) < 3
+    low_today = len(primary_tasks) < LOW_TODAY_MIN_TASKS
     return {
         "primary_tasks": primary_tasks,
         "primary_count": len(primary_tasks),
@@ -335,7 +336,7 @@ def get_today_snapshot(user_id: str, now_ist: datetime | None = None) -> dict:
 
 
 def get_top_secondary_tasks(user_id: str, limit: int = 5) -> list[dict]:
-    """Return top open secondary tasks to suggest pulling into Today when < 3 primary."""
+    """Return top open secondary tasks to suggest pulling into Today when < 2 primary."""
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
@@ -762,7 +763,7 @@ def _handle_complete(
     }
     if orphaned_tasks:
         resp["moved_to_everyday"] = orphaned_tasks
-    if primary_left < 3:
+    if primary_left < LOW_TODAY_MIN_TASKS:
         resp["low_today_prompt"] = (
             f"Today now has {primary_left} primary task(s). Ask owner if they want to promote a secondary task."
         )
@@ -990,7 +991,7 @@ def _handle_suggest_today(user_id: str) -> dict:
             ),
         }
 
-    needed = max(1, 3 - snapshot["primary_count"])
+    needed = max(1, LOW_TODAY_MIN_TASKS - snapshot["primary_count"])
     try:
         sugg = suggest_today_fast(
             snapshot["primary_count"], sec_rows, snapshot["open_deadlines"], timeout_seconds=2.0
@@ -1000,7 +1001,7 @@ def _handle_suggest_today(user_id: str) -> dict:
         used_fallback = False
     except Exception:
         picked = sec_rows[:needed]
-        reason = "Top waiting secondary tasks to bring Today to at least 3."
+        reason = f"Top waiting secondary tasks to bring Today to at least {LOW_TODAY_MIN_TASKS}."
         used_fallback = True
 
     return {
@@ -1038,13 +1039,13 @@ def _handle_approve_today(
                     elif res["status"] == "ambiguous":
                         return res
             else:
-                # Auto-promote enough oldest secondary tasks to reach 3 primary
+                # Auto-promote enough oldest secondary tasks to reach LOW_TODAY_MIN_TASKS primary
                 cur.execute(
                     "SELECT COUNT(*) AS cnt FROM tasks WHERE user_id = %s AND status = 'open' AND priority = 'primary'",
                     (user_id,),
                 )
                 curr = cur.fetchone()["cnt"]
-                needed = max(1, 3 - curr)
+                needed = max(1, LOW_TODAY_MIN_TASKS - curr)
                 cur.execute(
                     """
                     SELECT t.item_id, i.title FROM tasks t

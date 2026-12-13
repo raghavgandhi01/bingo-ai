@@ -694,5 +694,6 @@ def test_telegram_background_action_routing(monkeypatch):
 
     assert worker.process_inbox_item(inbox_id) is True
     assert len(executed_calls) == 1
+    assert planning_service.LOW_TODAY_MIN_TASKS == 2
     assert executed_calls[0]["action"] == "drop"
     assert executed_calls[0]["query"] == "Wash my bag"
