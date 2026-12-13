@@ -260,13 +260,24 @@ def update_dashboard_item(item_id: UUID, payload: dict) -> dict:
 
             if row["kind"] == "goal":
                 cur.execute("UPDATE goals SET description = %s WHERE item_id = %s", (new_summary, item_id))
-            elif row["kind"] == "deadline" and payload.get("due_at"):
-                parsed = parse_ist_datetime(payload["due_at"], default_hour=18)
-                if parsed:
-                    imp = payload.get("importance") or "normal"
+            elif row["kind"] == "deadline":
+                imp = payload.get("importance") if payload.get("importance") in ("low", "normal", "high", "critical") else None
+                if payload.get("due_at"):
+                    parsed = parse_ist_datetime(payload["due_at"], default_hour=18)
+                    if not parsed:
+                        conn.rollback()
+                        return {
+                            "status": "error",
+                            "message": "Could not understand that due date/time. Try YYYY-MM-DD HH:MM or 'tomorrow'.",
+                        }
                     cur.execute(
-                        "UPDATE deadlines SET due_at = %s, importance = %s, status = 'open' WHERE item_id = %s",
+                        "UPDATE deadlines SET due_at = %s, importance = COALESCE(%s, importance), status = 'open' WHERE item_id = %s",
                         (parsed, imp, item_id),
+                    )
+                elif imp:
+                    cur.execute(
+                        "UPDATE deadlines SET importance = %s WHERE item_id = %s",
+                        (imp, item_id),
                     )
             elif row["kind"] == "task":
                 cur.execute("SELECT priority, goal_id, bucket, tiny_first_step, sub_steps FROM tasks WHERE item_id = %s", (item_id,))
