@@ -463,6 +463,12 @@ def test_parse_ist_datetime_and_unknown_action():
     dt_explicit = planning_service.parse_ist_datetime("2026-12-20 17:00")
     assert dt_explicit is not None
     assert (dt_explicit.hour, dt_explicit.minute) == (17, 0)
+    dt_tmrw_pm = planning_service.parse_ist_datetime("tomorrow 5:30 pm")
+    assert dt_tmrw_pm is not None and (dt_tmrw_pm.hour, dt_tmrw_pm.minute) == (17, 30)
+    assert planning_service.parse_ist_datetime("friday 8am") is not None
+    assert planning_service.parse_ist_datetime("kal") is not None
+    assert planning_service.parse_ist_datetime("parso") is not None
+    assert planning_service.parse_ist_datetime("18 Dec") is not None
     assert planning_service.parse_ist_datetime("tomorrow") is not None
     assert planning_service.parse_ist_datetime("in 3 days") is not None
     assert planning_service.parse_ist_datetime("not a date") is None

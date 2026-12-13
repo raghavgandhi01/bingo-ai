@@ -1,5 +1,6 @@
 """Dashboard data & direct-edit service for Bingo AI."""
 
+import threading
 from uuid import UUID
 from psycopg.types.json import Jsonb
 
@@ -8,6 +9,7 @@ from app.db import get_connection
 from app.planning_service import (
     IST,
     _default_tiny_first_step,
+    _embed_item_background,
     _record_plan_version,
     _resolve_goal,
     execute_plan_action,
@@ -224,6 +226,11 @@ def create_dashboard_item(payload: dict) -> dict:
             )
             new_id = cur.fetchone()["id"]
         conn.commit()
+    threading.Thread(
+        target=_embed_item_background,
+        args=(new_id, f"{title}\n{payload.get('summary') or content}"),
+        daemon=True,
+    ).start()
     from app.scheduler_service import trigger_schedule_refresh
 
     trigger_schedule_refresh()
@@ -302,6 +309,11 @@ def update_dashboard_item(item_id: UUID, payload: dict) -> dict:
                         (prio, gid, bucket, tiny or _default_tiny_first_step(new_title), Jsonb(steps), item_id),
                     )
         conn.commit()
+    threading.Thread(
+        target=_embed_item_background,
+        args=(item_id, f"{new_title}\n{new_summary}"),
+        daemon=True,
+    ).start()
     from app.scheduler_service import trigger_schedule_refresh
 
     trigger_schedule_refresh()

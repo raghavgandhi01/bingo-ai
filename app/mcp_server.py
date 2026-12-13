@@ -299,10 +299,10 @@ def search(query: str, include_inactive: bool = False) -> dict:
     ),
 )
 def get_item(item_id: str) -> dict:
-    """Open one full item by ID, wake if dormant/inactive, and include tiny_first_step if task."""
+    """Open one full item by ID (items, completed_wins, history, base_layer) with links and sub-steps."""
     settings = get_settings()
     try:
-        uid = UUID(item_id)
+        uid = UUID(item_id.strip())
     except ValueError:
         return {"error": "Invalid item_id format."}
 
@@ -325,19 +325,69 @@ def get_item(item_id: str) -> dict:
             )
             row = cur.fetchone()
             if not row:
+                # Fallback lookup for search results from completed_wins / history / base_layer
+                cur.execute(
+                    "SELECT id, kind, title, win_text, completed_at FROM completed_wins WHERE id = %s AND user_id = %s",
+                    (uid, settings.owner_user_id),
+                )
+                w = cur.fetchone()
+                if w:
+                    return {
+                        "id": str(w["id"]),
+                        "source": "completed_wins",
+                        "kind": w["kind"],
+                        "title": w["title"],
+                        "win_text": w["win_text"],
+                        "completed_at": w["completed_at"].isoformat(),
+                    }
+                cur.execute(
+                    "SELECT id, kind, title, summary_line, archived_at FROM history WHERE id = %s AND user_id = %s",
+                    (uid, settings.owner_user_id),
+                )
+                h = cur.fetchone()
+                if h:
+                    return {
+                        "id": str(h["id"]),
+                        "source": "history",
+                        "kind": h["kind"],
+                        "title": h["title"],
+                        "summary": h["summary_line"],
+                        "archived_at": h["archived_at"].isoformat(),
+                    }
+                cur.execute(
+                    "SELECT id, category, key, value FROM base_layer WHERE id = %s AND user_id = %s",
+                    (uid, settings.owner_user_id),
+                )
+                b = cur.fetchone()
+                if b:
+                    return {
+                        "id": str(b["id"]),
+                        "source": "base_layer",
+                        "category": b["category"],
+                        "key": b["key"],
+                        "value": b["value"],
+                    }
                 return {"error": "Item not found."}
 
             extra: dict = {}
             if row["kind"] == "task":
                 cur.execute(
-                    "SELECT bucket, priority, tiny_first_step, ping_at FROM tasks WHERE item_id = %s",
+                    """
+                    SELECT t.bucket, t.priority, t.tiny_first_step, t.sub_steps, t.ping_at,
+                           g.title AS goal_title
+                    FROM tasks t
+                    LEFT JOIN items g ON g.id = t.goal_id
+                    WHERE t.item_id = %s
+                    """,
                     (uid,),
                 )
                 t_row = cur.fetchone()
                 if t_row:
                     extra["bucket"] = t_row["bucket"]
                     extra["priority"] = t_row["priority"]
+                    extra["goal_tag"] = t_row["goal_title"] or "everyday"
                     extra["tiny_first_step"] = t_row["tiny_first_step"]
+                    extra["sub_steps"] = t_row["sub_steps"] or []
             elif row["kind"] == "deadline":
                 cur.execute(
                     "SELECT due_at, status, importance FROM deadlines WHERE item_id = %s",
@@ -348,6 +398,22 @@ def get_item(item_id: str) -> dict:
                     extra["due_at"] = d_row["due_at"].isoformat()
                     extra["deadline_status"] = d_row["status"]
                     extra["importance"] = d_row["importance"]
+
+            cur.execute(
+                """
+                SELECT i.id, i.kind, i.title, l.reason
+                FROM links l
+                JOIN items i ON i.id = CASE WHEN l.from_item_id = %s THEN l.to_item_id ELSE l.from_item_id END
+                WHERE l.user_id = %s AND (l.from_item_id = %s OR l.to_item_id = %s)
+                """,
+                (uid, settings.owner_user_id, uid, uid),
+            )
+            links_rows = [
+                {"id": str(r["id"]), "kind": r["kind"], "title": r["title"], "reason": r["reason"]}
+                for r in cur.fetchall()
+            ]
+            if links_rows:
+                extra["linked_items"] = links_rows
         conn.commit()
 
     return {

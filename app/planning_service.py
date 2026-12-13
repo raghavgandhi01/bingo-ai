@@ -34,45 +34,115 @@ def _vector_literal(vec: list[float] | None) -> str | None:
     return "[" + ",".join(f"{x:.6f}" for x in vec) + "]"
 
 
+_WEEKDAYS = {
+    "monday": 0, "mon": 0,
+    "tuesday": 1, "tue": 1,
+    "wednesday": 2, "wed": 2,
+    "thursday": 3, "thu": 3, "thurs": 3,
+    "friday": 4, "fri": 4,
+    "saturday": 5, "sat": 5,
+    "sunday": 6, "sun": 6,
+}
+
+
+def _extract_clock_time(text: str) -> tuple[int, int] | None:
+    """Parse optional 12h/24h time expression like '5pm', '5:30 pm', or '17:30'."""
+    m = re.search(r"\b(\d{1,2})(?::(\d{2}))?\s*(am|pm)\b", text, re.I)
+    if m:
+        hr = int(m.group(1))
+        mn = int(m.group(2) or 0)
+        ampm = m.group(3).lower()
+        if ampm == "pm" and hr < 12:
+            hr += 12
+        elif ampm == "am" and hr == 12:
+            hr = 0
+        if 0 <= hr <= 23 and 0 <= mn <= 59:
+            return hr, mn
+    m24 = re.search(r"\b([01]?\d|2[0-3]):([0-5]\d)\b", text)
+    if m24:
+        return int(m24.group(1)), int(m24.group(2))
+    return None
+
+
 def parse_ist_datetime(
     raw: str | None, default_hour: int = 23, default_minute: int = 59
 ) -> datetime | None:
-    """Parse an ISO date/datetime or simple relative string into IST timestamptz."""
+    """Parse ISO, date-only, weekday, Hinglish (kal/parso), or natural phrases into IST."""
     if not raw or not raw.strip():
         return None
     text = raw.strip()
-    lower = text.lower()
+    lower = " ".join(text.lower().split())
     now = _now_ist()
 
-    if lower == "today":
-        return now.replace(hour=default_hour, minute=default_minute, second=0, microsecond=0)
-    if lower == "tomorrow":
-        return (now + timedelta(days=1)).replace(
-            hour=default_hour, minute=default_minute, second=0, microsecond=0
-        )
+    # Relative offset: "in N minutes / hours / days"
+    m_min = re.fullmatch(r"in\s+(\d+)\s+min(?:ute)?s?", lower)
+    if m_min:
+        return now + timedelta(minutes=int(m_min.group(1)))
+    m_hours = re.fullmatch(r"in\s+(\d+)\s+hours?", lower)
+    if m_hours:
+        return now + timedelta(hours=int(m_hours.group(1)))
     m_days = re.fullmatch(r"in\s+(\d+)\s+days?", lower)
     if m_days:
         return (now + timedelta(days=int(m_days.group(1)))).replace(
             hour=default_hour, minute=default_minute, second=0, microsecond=0
         )
-    m_hours = re.fullmatch(r"in\s+(\d+)\s+hours?", lower)
-    if m_hours:
-        return now + timedelta(hours=int(m_hours.group(1)))
 
-    # Date-only YYYY-MM-DD
+    # ISO datetime directly first if exact format
+    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
     if re.fullmatch(r"\d{4}-\d{2}-\d{2}", text):
         dt = datetime.strptime(text, "%Y-%m-%d")
         return dt.replace(hour=default_hour, minute=default_minute, second=0, tzinfo=IST)
-
-    # Full ISO datetime
-    normalized = text[:-1] + "+00:00" if text.endswith("Z") else text
     try:
         dt = datetime.fromisoformat(normalized)
         if dt.tzinfo is None:
             dt = dt.replace(tzinfo=IST)
         return dt.astimezone(IST)
     except ValueError:
-        return None
+        pass
+
+    # Extract optional time if present, else fall back to default_hour:default_minute
+    clock = _extract_clock_time(lower)
+    hr, mn = clock if clock else (default_hour, default_minute)
+    date_part = re.sub(r"\b(?:at\s+)?(?:\d{1,2}(?::\d{2})?\s*(?:am|pm)|(?:[01]?\d|2[0-3]):[0-5]\d)\b", "", lower).strip(" ,.-")
+
+    if date_part in ("today", "tonight", "aaj", "this evening", "this night"):
+        return now.replace(hour=hr, minute=mn, second=0, microsecond=0)
+    if date_part in ("tomorrow", "kal"):
+        return (now + timedelta(days=1)).replace(hour=hr, minute=mn, second=0, microsecond=0)
+    if date_part in ("day after tomorrow", "parso"):
+        return (now + timedelta(days=2)).replace(hour=hr, minute=mn, second=0, microsecond=0)
+
+    # Weekday name e.g. "friday" or "next monday"
+    clean_wd = re.sub(r"^(?:on|this|next)\s+", "", date_part).strip()
+    if clean_wd in _WEEKDAYS:
+        target_wd = _WEEKDAYS[clean_wd]
+        days_ahead = (target_wd - now.weekday()) % 7
+        if days_ahead == 0 and ("next " in date_part or (now.hour, now.minute) >= (hr, mn)):
+            days_ahead = 7
+        return (now + timedelta(days=days_ahead)).replace(hour=hr, minute=mn, second=0, microsecond=0)
+
+    # Explicit YYYY-MM-DD + casual time (e.g. "2026-12-20 5pm")
+    m_ymd = re.search(r"\b(\d{4}-\d{2}-\d{2})\b", date_part)
+    if m_ymd:
+        dt = datetime.strptime(m_ymd.group(1), "%Y-%m-%d")
+        return dt.replace(hour=hr, minute=mn, second=0, tzinfo=IST)
+
+    # Month + day like "18 dec" or "dec 18"
+    for fmt in ("%d %b", "%d %B", "%b %d", "%B %d"):
+        try:
+            parsed = datetime.strptime(date_part, fmt).replace(year=now.year, hour=hr, minute=mn, tzinfo=IST)
+            if parsed < now - timedelta(days=1):
+                parsed = parsed.replace(year=now.year + 1)
+            return parsed
+        except ValueError:
+            continue
+
+    # Standalone clock time only (e.g. "5pm", "21:30") -> today if upcoming, else tomorrow
+    if not date_part and clock:
+        candidate = now.replace(hour=hr, minute=mn, second=0, microsecond=0)
+        return candidate if candidate > now else (candidate + timedelta(days=1))
+
+    return None
 
 
 def _default_tiny_first_step(title: str) -> str:
@@ -205,6 +275,21 @@ def _resolve_target(
         params_like,
     )
     rows = cur.fetchall()
+    if not rows:
+        # Word-based fallback so 'clothes task' matches 'Wash daily clothes'
+        noise = {"the", "my", "this", "task", "deadline", "goal", "item", "kar", "de", "ko", "for", "of"}
+        words = [w.strip(".,?!\"'") for w in clean_q.lower().replace("-", " ").split() if len(w) >= 2 and w not in noise]
+        if words:
+            w_conds = " AND ".join(["(i.title ILIKE %s OR i.summary ILIKE %s)"] * len(words))
+            w_params = [user_id] + ([kind] if kind_filter else [])
+            for w in words[:4]:
+                w_params.extend([f"%{w}%", f"%{w}%"])
+            cur.execute(
+                base_sql + kind_filter + f" AND ({w_conds}) ORDER BY i.last_touched_at DESC LIMIT 5",
+                w_params,
+            )
+            rows = cur.fetchall()
+
     if not rows:
         return {"status": "not_found", "message": f"No matching item found for '{clean_q}'."}
     if len(rows) == 1:
@@ -525,12 +610,18 @@ def _handle_add(
         return {"status": "added", "kind": "goal", "id": str(item_id), "title": clean_title}
 
     # Default: task (with goal_tag or everyday, plus primary or secondary)
-    prio = priority if priority in ("primary", "secondary") else "secondary"
+    raw_prio = (priority or "").strip().lower()
+    prio = "primary" if raw_prio in ("primary", "today", "high") else "secondary"
     sz = size if size in ("tiny", "small", "medium", "large") else "medium"
     tiny_step = _default_tiny_first_step(clean_title)
+    raw_goals = [g.strip() for g in (goal_tag or "").split(",") if g.strip()]
+    primary_goal_input = raw_goals[0] if raw_goals else goal_tag
+    extra_goal_inputs = raw_goals[1:] if len(raw_goals) > 1 else []
+    linked_extra_titles: list[str] = []
+
     with get_connection() as conn:
         with conn.cursor() as cur:
-            goal_id, bucket, missing_goal, matched_goal_title = _resolve_goal(cur, user_id, goal_tag)
+            goal_id, bucket, missing_goal, matched_goal_title = _resolve_goal(cur, user_id, primary_goal_input)
             tags = [prio, matched_goal_title or "everyday"]
             cur.execute(
                 """
@@ -551,6 +642,15 @@ def _handle_add(
                 """,
                 (user_id, item_id, goal_id, bucket, prio, sz, estimated_minutes, tiny_step),
             )
+            for eg in extra_goal_inputs:
+                eg_id, _, _, eg_title = _resolve_goal(cur, user_id, eg)
+                if eg_id and eg_id != goal_id:
+                    cur.execute(
+                        "INSERT INTO links (user_id, from_item_id, to_item_id, reason) VALUES (%s, %s, %s, %s)",
+                        (user_id, item_id, eg_id, f"Also part of {eg_title}"),
+                    )
+                    if eg_title:
+                        linked_extra_titles.append(eg_title)
         conn.commit()
 
     # Auto-split big tasks (>30m or large) silently in background
@@ -640,7 +740,8 @@ def _handle_update(
             row = resolved["item"]
             tid = row["id"]
 
-            # 1. Moved deadline -> replace due_at directly (no plan_versions clutter)
+            # 1. Moved deadline -> replace due_at (also allow title/summary updates below)
+            moved_due_str: str | None = None
             if row["kind"] == "deadline" and due_at:
                 parsed_due = parse_ist_datetime(due_at)
                 if not parsed_due:
@@ -649,15 +750,7 @@ def _handle_update(
                     "UPDATE deadlines SET due_at = %s, status = 'open' WHERE item_id = %s",
                     (parsed_due, tid),
                 )
-                cur.execute("UPDATE items SET last_touched_at = NOW(), state = 'active' WHERE id = %s", (tid,))
-                conn.commit()
-                return {
-                    "status": "updated",
-                    "kind": "deadline",
-                    "id": str(tid),
-                    "title": row["title"],
-                    "due_at": parsed_due.strftime("%Y-%m-%d %H:%M IST"),
-                }
+                moved_due_str = parsed_due.strftime("%Y-%m-%d %H:%M IST")
 
             # 2. Plan/scope change -> save old core to plan_versions first
             plan_changed = (title and title.strip() != row["title"]) or (
@@ -669,7 +762,7 @@ def _handle_update(
 
             new_title = title.strip()[:160] if title and title.strip() else row["title"]
             new_summary = summary.strip()[:600] if summary and summary.strip() else row["summary"]
-            new_state = "active" if state == "active" else row["state"]
+            new_state = "active" if (state == "active" or (row["kind"] == "deadline" and due_at)) else row["state"]
 
             cur.execute(
                 """
@@ -684,6 +777,8 @@ def _handle_update(
 
             # 4. Task priority (primary/secondary) or goal_tag update
             updates: dict = {"id": str(tid), "title": new_title, "state": new_state}
+            if moved_due_str:
+                updates["due_at"] = moved_due_str
             if row["kind"] == "task":
                 new_prio = (
                     priority if priority in ("primary", "secondary") else row["task_priority"]
