@@ -226,9 +226,116 @@ def run_tick(_: str = Depends(require_owner)) -> dict:
     return run_scheduler_tick()
 
 
+def _handle_telegram_callback(cb: dict, owner_chat_id: str, user_id: str) -> dict:
+    """Handle Telegram inline button taps (Done, Move, Snooze 1h, Delete) safely."""
+    from datetime import datetime, timedelta
+    from uuid import uuid4
+    from app.notifier import TelegramSender
+    from app.planning_service import IST, execute_plan_action
+    from app.scheduler_service import trigger_schedule_refresh
+
+    sender = TelegramSender()
+    cb_id = str(cb.get("id", ""))
+    from_id = str(cb.get("from", {}).get("id", ""))
+    msg_obj = cb.get("message") or {}
+    chat_id = str(msg_obj.get("chat", {}).get("id", ""))
+    if owner_chat_id not in (from_id, chat_id):
+        return {"status": "ignored", "reason": "unauthorized_callback"}
+
+    parts = str(cb.get("data", "")).split(":", 2)
+    if len(parts) != 3 or parts[0] != "act":
+        sender.answer_callback(cb_id)
+        return {"status": "ignored"}
+
+    op, item_id = parts[1], parts[2]
+    orig_text = msg_obj.get("text") or ""
+    orig_msg_id = msg_obj.get("message_id")
+
+    if op == "done":
+        res = execute_plan_action(action="complete", item_id=item_id)
+        ok = res.get("status") == "completed"
+        sender.answer_callback(cb_id, "Marked Done ✓" if ok else res.get("message", "Could not finish"))
+        if ok and orig_msg_id:
+            sender.edit_message(chat_id, int(orig_msg_id), f"{orig_text}\n\n[✓ Marked Done]")
+        return {"status": "ok", "op": op}
+
+    if op == "del":
+        res = execute_plan_action(action="drop", item_id=item_id)
+        ok = res.get("status") == "dropped"
+        sender.answer_callback(cb_id, "Deleted" if ok else res.get("message", "Could not delete"))
+        if ok and orig_msg_id:
+            sender.edit_message(chat_id, int(orig_msg_id), f"{orig_text}\n\n[Deleted]")
+        return {"status": "ok", "op": op}
+
+    if op == "snz":
+        try:
+            target_uid = UUID(item_id)
+        except ValueError:
+            sender.answer_callback(cb_id, "Invalid item")
+            return {"status": "ignored"}
+        target_at = datetime.now(IST) + timedelta(hours=1)
+        title = "Scheduled reminder"
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT title FROM items WHERE id = %s AND user_id = %s", (target_uid, user_id))
+                row = cur.fetchone()
+                if row:
+                    title = row["title"]
+                cur.execute(
+                    """
+                    INSERT INTO scheduled_messages (user_id, message, send_at, status, item_id)
+                    VALUES (%s, %s, %s, 'pending', %s)
+                    """,
+                    (user_id, f"Snoozed: {title}", target_at, target_uid),
+                )
+            conn.commit()
+        trigger_schedule_refresh()
+        time_label = target_at.strftime("%a, %b %d at %I:%M %p IST")
+        sender.answer_callback(cb_id, f"Snoozed to {target_at.strftime('%I:%M %p IST')}")
+        if orig_msg_id:
+            sender.edit_message(chat_id, int(orig_msg_id), f"{orig_text}\n\n[Snoozed -> {time_label}]")
+        return {"status": "ok", "op": op, "scheduled_for": time_label}
+
+    if op == "move":
+        try:
+            target_uid = UUID(item_id)
+        except ValueError:
+            sender.answer_callback(cb_id, "Invalid item")
+            return {"status": "ignored"}
+        title = "this item"
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute("SELECT title FROM items WHERE id = %s AND user_id = %s", (target_uid, user_id))
+                row = cur.fetchone()
+                if row:
+                    title = row["title"]
+        prompt_text = f"Move '{title}' — reply to this message with the new date & time (e.g. tomorrow 5pm or Friday):"
+        sent_msg_id = sender.send(
+            chat_id,
+            prompt_text,
+            reply_markup={"force_reply": True, "selective": True},
+        )
+        if isinstance(sent_msg_id, int):
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO sent_notifications (user_id, dedup_key, channel, message_preview, telegram_message_id, item_id)
+                        VALUES (%s, %s, 'telegram', %s, %s, %s)
+                        """,
+                        (user_id, f"move_prompt:{uuid4()}", prompt_text[:300], sent_msg_id, target_uid),
+                    )
+                conn.commit()
+        sender.answer_callback(cb_id, "Reply with the new date/time")
+        return {"status": "ok", "op": op}
+
+    sender.answer_callback(cb_id)
+    return {"status": "ignored"}
+
+
 @app.post("/telegram/webhook")
 def telegram_webhook(payload: dict, request: Request) -> dict:
-    """Receive Telegram updates; accept ONLY the owner's chat_id and process silently in background."""
+    """Receive Telegram messages & inline button callbacks (owner-only)."""
     from app.worker import trigger_background_process
 
     s = get_settings()
@@ -240,26 +347,33 @@ def telegram_webhook(payload: dict, request: Request) -> dict:
                 detail="Invalid Telegram webhook secret.",
             )
 
+    owner_chat = (s.telegram_owner_chat_id or "").strip()
+    if "callback_query" in payload:
+        if not owner_chat:
+            return {"status": "ignored", "reason": "unauthorized_chat"}
+        return _handle_telegram_callback(payload["callback_query"], owner_chat, s.owner_user_id)
+
     msg = payload.get("message") or payload.get("edited_message")
     if not msg:
         return {"status": "ignored"}
 
     chat_id = str(msg.get("chat", {}).get("id", ""))
     text = (msg.get("text") or "").strip()
-    if not s.telegram_owner_chat_id or chat_id != s.telegram_owner_chat_id.strip():
+    if not owner_chat or chat_id != owner_chat:
         return {"status": "ignored", "reason": "unauthorized_chat"}
     if not text:
         return {"status": "ignored", "reason": "empty_text"}
 
+    reply_to_msg_id = (msg.get("reply_to_message") or {}).get("message_id")
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                INSERT INTO inbox (user_id, raw_text, source, status)
-                VALUES (%s, %s, 'telegram', 'new')
+                INSERT INTO inbox (user_id, raw_text, source, status, reply_to_message_id)
+                VALUES (%s, %s, 'telegram', 'new', %s)
                 RETURNING id
                 """,
-                (s.owner_user_id, text),
+                (s.owner_user_id, text, reply_to_msg_id),
             )
             inbox_id = cur.fetchone()["id"]
         conn.commit()

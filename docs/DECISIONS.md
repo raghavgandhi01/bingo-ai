@@ -81,3 +81,14 @@ Every design or scope decision is recorded here with date, what was decided, why
   6. **Silent Background Telegram Actions:** Messages sent to the Telegram bot execute real DB actions (finish, delete, move deadline, promote, ping, or capture new) quietly in the background without chatty replies.
   7. **Removed `dormant`:** Replaced dormant tracking with the automatic 10-day window on Dump/Research digests; kept **Finish (`✓ Done`)** -> Wins and **Delete (`Drop`)** -> clean removal without adding a Win.
 - **Approved by:** Owner
+
+## 2026-12-14 — Scheduled Messages Table, Inline Telegram Actions, Reply Tracking, Short-Command Guard & Exact IST Confirmations
+- **What:**
+  1. **Dedicated `scheduled_messages` Table (Separate from Deadlines):** Requests like `"ping me / send me / remind me at [time]"` save into `scheduled_messages` (`status`: `pending` -> `sent` or `repeat_rule`: `daily`/`weekly`) and never produce `"Missed"` deadline alerts. Repeating daily briefings live in `settings` (`key='brief_times'`, default `09:00, 14:00, 20:30` IST), never as a deadline row.
+  2. **Telegram Inline Action Buttons:** Every bot message about a specific item includes inline buttons (`✓ Done`, `Move`, `Snooze 1h`, `Delete`), handled securely via owner-only `callback_query` webhooks (`act:<op>:<uuid>`).
+  3. **Reply-to-Message Targeting:** Bot alerts store `(telegram_message_id, item_id)` in `sent_notifications`, and incoming Telegram `reply_to_message.message_id` is saved on `inbox` so replies like `"done"`, `"delete it"`, `"snooze"`, or a new date/time act directly on that exact message's item.
+  4. **Short-Command Clarify Guard:** Short command-like Telegram messages (`"delete it"`, `"done"`, `"move it"`, `"finish"`, etc.) without a clear target reply with `"Which one?"` instead of ever falling back into Dump.
+  5. **Exact IST Schedule Confirmation:** Adding/updating a `scheduled_message`, `deadline`, `set_ping`, or `brief_times` returns exact formatted IST date and time (`scheduled_for` and `confirmation_text`) to confirm back to the owner.
+  6. **Test Data Cleanup:** Purged remaining `"Delete it"` inbox rows and stale notification previews (`dump_digest:2026-12-13`, `brief:2026-12-14:0900`) while keeping owner's live goals (`5`), tasks (`7`), links (`2`), and base facts (`2`) intact.
+- **Why:** Prevents accidental `"Missed"` alarms on simple pings, keeps daily briefings configurable without polluting deadlines, stops ambiguous short Telegram replies from turning into Dump noise, and gives 1-tap Telegram item control.
+- **Approved by:** Owner

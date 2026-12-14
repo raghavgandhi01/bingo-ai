@@ -1,5 +1,6 @@
 """Background inbox worker, duplicate detector, and idle session closer (Phase 4)."""
 
+import re
 import threading
 from datetime import datetime, timedelta, timezone
 from uuid import UUID
@@ -85,8 +86,87 @@ def _check_duplicates(
             )
 
 
-def _try_execute_telegram_actions(user_id: str, raw_text: str) -> bool:
-    """Interpret natural-language Telegram messages and apply DB actions quietly in background."""
+_CMD_RE = re.compile(
+    r"^(?:please\s+)?(?:mark\s+)?(?:done|finish(?:ed)?|complete(?:d)?|delete|remove|drop|cancel|move|reschedule|snooze|ho gaya|khatam|hata de|band kar)"
+    r"(?:\s+(?:it|this|that|kar|de|karo))?[.!?]*$",
+    re.I,
+)
+
+
+def _looks_like_command(raw_text: str) -> bool:
+    """Return True if a short Telegram text is an unclear command pronoun/verb, never a note."""
+    clean = " ".join((raw_text or "").strip().split())
+    return bool(_CMD_RE.match(clean))
+
+
+def _resolve_replied_item(user_id: str, reply_to_message_id: int | None) -> dict | None:
+    if not reply_to_message_id:
+        return None
+    try:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    SELECT i.id, i.kind, i.title
+                    FROM sent_notifications sn
+                    JOIN items i ON i.id = sn.item_id
+                    WHERE sn.user_id = %s AND sn.telegram_message_id = %s AND sn.item_id IS NOT NULL
+                    ORDER BY sn.sent_at DESC
+                    LIMIT 1
+                    """,
+                    (user_id, reply_to_message_id),
+                )
+                r = cur.fetchone()
+                if r:
+                    return {"id": str(r["id"]), "kind": r["kind"], "title": r["title"]}
+    except Exception:
+        pass
+    return None
+
+
+def _try_execute_telegram_actions(
+    user_id: str, raw_text: str, reply_to_message_id: int | None = None
+) -> tuple[str, str | None]:
+    """Handle Telegram replies/commands cleanly: returns ('handled'|'clarify'|'capture', msg)."""
+    replied_item = _resolve_replied_item(user_id, reply_to_message_id)
+    clean_lower = " ".join(raw_text.strip().lower().split()).strip(".!?")
+
+    # Fast deterministic path when replying directly to a specific bot item message
+    if replied_item:
+        if clean_lower in ("done", "finish", "finished", "complete", "completed", "ho gaya", "mark done"):
+            res = execute_plan_action(action="complete", item_id=replied_item["id"])
+            if res.get("status") == "completed":
+                return "handled", None
+        elif clean_lower in ("delete", "delete it", "drop", "drop it", "remove", "remove it", "hata de"):
+            res = execute_plan_action(action="drop", item_id=replied_item["id"])
+            if res.get("status") in ("dropped", "moved_to_secondary"):
+                return "handled", None
+        elif clean_lower in ("snooze", "snooze it"):
+            target_at = datetime.now(IST) + timedelta(hours=1)
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        """
+                        INSERT INTO scheduled_messages (user_id, message, send_at, status, item_id)
+                        VALUES (%s, %s, %s, 'pending', %s)
+                        """,
+                        (user_id, f"Snoozed: {replied_item['title']}", target_at, UUID(replied_item["id"])),
+                    )
+                conn.commit()
+            return "handled", f"Snoozed '{replied_item['title']}' to {target_at.strftime('%a, %b %d, %Y at %I:%M %p IST')}."
+        elif replied_item["kind"] == "deadline":
+            parsed_dt = parse_ist_datetime(raw_text)
+            if parsed_dt:
+                res = execute_plan_action(action="update", item_id=replied_item["id"], due_at=raw_text)
+                if res.get("status") == "updated":
+                    return "handled", res.get("confirmation_text")
+        elif replied_item["kind"] == "task":
+            parsed_dt = parse_ist_datetime(raw_text, default_hour=10, default_minute=0)
+            if parsed_dt:
+                res = execute_plan_action(action="set_ping", item_id=replied_item["id"], due_at=raw_text)
+                if res.get("status") in ("ping_set", "scheduled"):
+                    return "handled", res.get("confirmation_text")
+
     try:
         with get_connection() as conn:
             with conn.cursor() as cur:
@@ -120,15 +200,24 @@ def _try_execute_telegram_actions(user_id: str, raw_text: str) -> bool:
                 ]
 
         now_str = datetime.now(IST).strftime("%Y-%m-%d %H:%M IST")
-        intent = interpret_telegram_message(raw_text, recent_alerts, active_items, now_str)
+        intent = interpret_telegram_message(
+            raw_text, recent_alerts, active_items, now_str, replied_item=replied_item
+        )
+        if intent.mode == "clarify":
+            return "clarify", "Which one?"
         if intent.mode != "action" or not intent.actions:
-            return False
+            if _looks_like_command(raw_text):
+                return "clarify", "Which one?"
+            return "capture", None
 
         executed = False
+        ambiguous_titles: list[str] = []
+        confirms: list[str] = []
         for act in intent.actions:
+            target_id = act.item_id or (replied_item["id"] if replied_item else None)
             res = execute_plan_action(
                 action=act.action,
-                item_id=act.item_id,
+                item_id=target_id,
                 query=act.query,
                 kind=act.kind,
                 title=act.title,
@@ -136,21 +225,36 @@ def _try_execute_telegram_actions(user_id: str, raw_text: str) -> bool:
                 when=act.when,
                 priority=act.priority,
             )
-            if res.get("status") not in ("error", "not_found", "needs_info"):
+            st = res.get("status")
+            if st == "ambiguous":
+                ambiguous_titles.extend(m["title"] for m in res.get("matches", []))
+            elif st not in ("error", "not_found", "needs_info"):
                 executed = True
-        return executed
+                if res.get("confirmation_text"):
+                    confirms.append(res["confirmation_text"])
+
+        if executed:
+            return "handled", ("\n".join(confirms) if confirms else None)
+        if ambiguous_titles:
+            opts = "\n".join(f"- {t}" for t in ambiguous_titles[:4])
+            return "clarify", f"Which one?\n{opts}"
+        if _looks_like_command(raw_text) or intent.mode == "action":
+            return "clarify", "Which one?"
+        return "capture", None
     except Exception:
-        return False
+        if _looks_like_command(raw_text):
+            return "clarify", "Which one?"
+        return "capture", None
 
 
 def process_inbox_item(inbox_id: UUID) -> bool:
-    """Process one inbox row: execute Telegram actions silently or classify & save new item."""
+    """Process one inbox row: handle Telegram replies/actions cleanly or classify & save new item."""
     settings = get_settings()
     with get_connection() as conn:
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT id, user_id, raw_text, source, status
+                SELECT id, user_id, raw_text, source, status, reply_to_message_id
                 FROM inbox
                 WHERE id = %s AND user_id = %s
                 """,
@@ -163,18 +267,26 @@ def process_inbox_item(inbox_id: UUID) -> bool:
     raw_text = row["raw_text"]
     user_id = row["user_id"]
 
-    if row.get("source") == "telegram" and _try_execute_telegram_actions(user_id, raw_text):
-        with get_connection() as conn:
-            with conn.cursor() as cur:
-                cur.execute(
-                    "UPDATE inbox SET status = 'processed', processed_at = NOW() WHERE id = %s",
-                    (inbox_id,),
-                )
-            conn.commit()
-        from app.scheduler_service import trigger_schedule_refresh
+    if row.get("source") == "telegram":
+        outcome, reply_msg = _try_execute_telegram_actions(
+            user_id, raw_text, row.get("reply_to_message_id")
+        )
+        if outcome in ("handled", "clarify"):
+            if reply_msg and settings.telegram_owner_chat_id.strip():
+                from app.notifier import get_sender
 
-        trigger_schedule_refresh()
-        return True
+                get_sender().send(settings.telegram_owner_chat_id.strip(), reply_msg)
+            with get_connection() as conn:
+                with conn.cursor() as cur:
+                    cur.execute(
+                        "UPDATE inbox SET status = 'processed', processed_at = NOW(), error_message = %s WHERE id = %s",
+                        (f"telegram_{outcome}", inbox_id),
+                    )
+                conn.commit()
+            from app.scheduler_service import trigger_schedule_refresh
+
+            trigger_schedule_refresh()
+            return True
     validation_error: str | None = None
 
     try:
@@ -210,6 +322,27 @@ def process_inbox_item(inbox_id: UUID) -> bool:
         metadata["validation_error"] = validation_error[:300]
 
     parsed_due = parse_ist_datetime(classified.due_date)
+
+    # Save standalone time reminders/pings into scheduled_messages (never a deadline or fake task)
+    if classified.kind == "reminder" and parsed_due:
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO scheduled_messages (user_id, message, send_at, status)
+                    VALUES (%s, %s, %s, 'pending')
+                    """,
+                    (user_id, classified.title, parsed_due),
+                )
+                cur.execute(
+                    "UPDATE inbox SET status = 'processed', processed_at = NOW() WHERE id = %s",
+                    (inbox_id,),
+                )
+            conn.commit()
+        from app.scheduler_service import trigger_schedule_refresh
+
+        trigger_schedule_refresh()
+        return True
 
     with get_connection() as conn:
         with conn.cursor() as cur:

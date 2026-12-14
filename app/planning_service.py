@@ -500,6 +500,20 @@ def _embed_item_background(item_id: UUID, text: str) -> None:
         pass
 
 
+def _fmt_ist(dt: datetime) -> str:
+    return dt.astimezone(IST).strftime("%a, %b %d, %Y at %I:%M %p IST")
+
+
+def _parse_brief_times_list(raw: str) -> list[list[int]]:
+    """Parse expressions like '09:00, 14:00, 20:30' or '9am, 2pm, 8:30pm' into [[h, m], ...]."""
+    out: list[list[int]] = []
+    for part in re.split(r"[,;/]+", raw):
+        t = _extract_clock_time(part.strip().lower())
+        if t and [t[0], t[1]] not in out:
+            out.append([t[0], t[1]])
+    return out
+
+
 def _handle_add(
     user_id: str,
     title: str,
@@ -513,10 +527,35 @@ def _handle_add(
     summary: str = "",
     category: str | None = None,
     key: str | None = None,
+    repeat_rule: str | None = None,
 ) -> dict:
     clean_title = (title or "").strip()
     if not clean_title:
         return {"status": "error", "message": "Title is required to add an item."}
+
+    # Repeating daily briefing schedule setting (stored in settings, NEVER as a deadline)
+    if (key or "").lower() in ("brief_times", "briefings", "daily_briefing") or clean_title.lower() in ("brief_times", "daily briefing", "daily briefings"):
+        parsed_times = _parse_brief_times_list(summary or due_at or clean_title)
+        if not parsed_times:
+            return {"status": "needs_info", "message": "Give briefing times like '9:00 AM, 2:00 PM, 8:30 PM'."}
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO settings (user_id, key, value, updated_at)
+                    VALUES (%s, 'brief_times', %s, NOW())
+                    ON CONFLICT (user_id, key) DO UPDATE SET value = EXCLUDED.value, updated_at = NOW()
+                    """,
+                    (user_id, Jsonb(parsed_times)),
+                )
+            conn.commit()
+        labels = [f"{h:02d}:{m:02d} IST" for h, m in parsed_times]
+        return {
+            "status": "scheduled",
+            "kind": "brief_times",
+            "brief_times": labels,
+            "confirmation_text": f"Repeating daily briefings set for {', '.join(labels)}.",
+        }
 
     # Base layer entries (rules, facts, people)
     if kind in ("rule", "fact", "person") or category in ("rule", "fact", "person"):
@@ -538,6 +577,39 @@ def _handle_add(
                 row_id = cur.fetchone()["id"]
             conn.commit()
         return {"status": "saved", "kind": cat, "id": str(row_id), "message": f"Saved {cat}."}
+
+    # Dedicated scheduled_message type (never creates a deadline or missed-deadline alert)
+    if kind == "scheduled_message":
+        parsed_send = parse_ist_datetime(due_at, default_hour=10, default_minute=0)
+        if not parsed_send:
+            return {
+                "status": "needs_info",
+                "message": "Please give the exact date and time to send this message (e.g. '3:10 PM' or 'tomorrow 9am').",
+            }
+        msg_text = (summary or clean_title)[:1000]
+        rep = repeat_rule if repeat_rule in ("daily", "weekly") else None
+        with get_connection() as conn:
+            with conn.cursor() as cur:
+                cur.execute(
+                    """
+                    INSERT INTO scheduled_messages (user_id, message, send_at, repeat_rule, status)
+                    VALUES (%s, %s, %s, %s, 'pending')
+                    RETURNING id
+                    """,
+                    (user_id, msg_text, parsed_send, rep),
+                )
+                sched_id = cur.fetchone()["id"]
+            conn.commit()
+        when_label = _fmt_ist(parsed_send)
+        return {
+            "status": "scheduled",
+            "kind": "scheduled_message",
+            "id": str(sched_id),
+            "message": msg_text,
+            "repeat_rule": rep,
+            "scheduled_for": when_label,
+            "confirmation_text": f"Scheduled Telegram message for {when_label}: '{msg_text}'.",
+        }
 
     vec_str = None
 
@@ -579,7 +651,9 @@ def _handle_add(
             "id": str(item_id),
             "title": clean_title,
             "due_at": parsed_due.strftime("%Y-%m-%d %H:%M IST"),
+            "scheduled_for": _fmt_ist(parsed_due),
             "importance": imp,
+            "confirmation_text": f"Deadline '{clean_title}' set for {_fmt_ist(parsed_due)}.",
         }
 
     if kind == "goal":
@@ -742,6 +816,7 @@ def _handle_update(
 
             # 1. Moved deadline -> replace due_at (also allow title/summary updates below)
             moved_due_str: str | None = None
+            moved_due_fmt: str | None = None
             if row["kind"] == "deadline" and due_at:
                 parsed_due = parse_ist_datetime(due_at)
                 if not parsed_due:
@@ -751,6 +826,7 @@ def _handle_update(
                     (parsed_due, tid),
                 )
                 moved_due_str = parsed_due.strftime("%Y-%m-%d %H:%M IST")
+                moved_due_fmt = _fmt_ist(parsed_due)
 
             # 2. Plan/scope change -> save old core to plan_versions first
             plan_changed = (title and title.strip() != row["title"]) or (
@@ -779,6 +855,8 @@ def _handle_update(
             updates: dict = {"id": str(tid), "title": new_title, "state": new_state}
             if moved_due_str:
                 updates["due_at"] = moved_due_str
+                updates["scheduled_for"] = moved_due_fmt
+                updates["confirmation_text"] = f"Moved deadline '{new_title}' to {moved_due_fmt}."
             if row["kind"] == "task":
                 new_prio = (
                     priority if priority in ("primary", "secondary") else row["task_priority"]
@@ -874,8 +952,39 @@ def _handle_drop(
 ) -> dict:
     with get_connection() as conn:
         with conn.cursor() as cur:
+            if kind == "scheduled_message":
+                if item_id:
+                    try:
+                        sid = UUID(item_id.strip())
+                    except ValueError:
+                        return {"status": "error", "message": "Invalid schedule id."}
+                    cur.execute(
+                        "UPDATE scheduled_messages SET status = 'cancelled' WHERE id = %s AND user_id = %s RETURNING message",
+                        (sid, user_id),
+                    )
+                    r = cur.fetchone()
+                    conn.commit()
+                    return {"status": "cancelled", "title": r["message"]} if r else {"status": "not_found"}
+                if query:
+                    cur.execute(
+                        "UPDATE scheduled_messages SET status = 'cancelled' WHERE user_id = %s AND status = 'pending' AND message ILIKE %s RETURNING message",
+                        (user_id, f"%{query.strip()}%"),
+                    )
+                    rows = cur.fetchall()
+                    conn.commit()
+                    return {"status": "cancelled", "count": len(rows)} if rows else {"status": "not_found"}
+
             resolved = _resolve_target(cur, user_id, item_id=item_id, query=query, kind=kind)
             if resolved["status"] != "ok":
+                if not kind and query:
+                    cur.execute(
+                        "UPDATE scheduled_messages SET status = 'cancelled' WHERE user_id = %s AND status = 'pending' AND message ILIKE %s RETURNING message",
+                        (user_id, f"%{query.strip()}%"),
+                    )
+                    sched_rows = cur.fetchall()
+                    if sched_rows:
+                        conn.commit()
+                        return {"status": "cancelled", "kind": "scheduled_message", "count": len(sched_rows)}
                 return resolved
             row = resolved["item"]
             tid = row["id"]
@@ -1170,6 +1279,7 @@ def _handle_set_ping(
     query: str | None = None,
     due_at: str | None = None,
     when: str | None = None,
+    title: str | None = None,
 ) -> dict:
     parsed = parse_ist_datetime(due_at or when, default_hour=10, default_minute=0)
     if not parsed:
@@ -1177,12 +1287,34 @@ def _handle_set_ping(
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            resolved = _resolve_target(cur, user_id, item_id=item_id, query=query)
-            if resolved["status"] != "ok":
+            resolved = _resolve_target(cur, user_id, item_id=item_id, query=query or title)
+            if resolved["status"] == "ambiguous":
                 return resolved
+            if resolved["status"] == "not_found":
+                # Standalone one-time ping/reminder -> scheduled_messages (never fails, never a deadline!)
+                msg_text = (title or query or "Ping").strip()[:1000]
+                cur.execute(
+                    """
+                    INSERT INTO scheduled_messages (user_id, message, send_at, status)
+                    VALUES (%s, %s, %s, 'pending')
+                    RETURNING id
+                    """,
+                    (user_id, msg_text, parsed),
+                )
+                sid = cur.fetchone()["id"]
+                conn.commit()
+                when_label = _fmt_ist(parsed)
+                return {
+                    "status": "scheduled",
+                    "kind": "scheduled_message",
+                    "id": str(sid),
+                    "message": msg_text,
+                    "scheduled_for": when_label,
+                    "confirmation_text": f"Scheduled Telegram ping for {when_label}: '{msg_text}'.",
+                }
+
             row = resolved["item"]
             tid = row["id"]
-
             if row["kind"] == "deadline":
                 cur.execute("UPDATE deadlines SET ping_at = %s WHERE item_id = %s", (parsed, tid))
             elif row["kind"] == "task":
@@ -1194,11 +1326,14 @@ def _handle_set_ping(
                 )
             cur.execute("UPDATE items SET last_touched_at = NOW() WHERE id = %s", (tid,))
         conn.commit()
+    when_label = _fmt_ist(parsed)
     return {
         "status": "ping_set",
         "id": str(tid),
         "title": row["title"],
         "ping_at": parsed.strftime("%Y-%m-%d %H:%M IST"),
+        "scheduled_for": when_label,
+        "confirmation_text": f"Scheduled Telegram ping for '{row['title']}' at {when_label}.",
     }
 
 
@@ -1225,6 +1360,7 @@ def execute_plan_action(
     summary: str | None = None,
     state: str | None = None,
     proposal_id: str | None = None,
+    repeat_rule: str | None = None,
 ) -> dict:
     """Route manage_plan actions cleanly."""
     user_id = get_settings().owner_user_id
@@ -1243,6 +1379,7 @@ def execute_plan_action(
             size=size,
             estimated_minutes=estimated_minutes,
             summary=summary or "",
+            repeat_rule=repeat_rule,
         )
     elif act == "update":
         result = _handle_update(
@@ -1274,7 +1411,7 @@ def execute_plan_action(
         result = _handle_approve_today(user_id=user_id, item_id=item_id, query=query or title)
     elif act in ("set_ping", "set_reminder"):
         result = _handle_set_ping(
-            user_id=user_id, item_id=item_id, query=query or title, due_at=due_at, when=when
+            user_id=user_id, item_id=item_id, query=query, due_at=due_at, when=when, title=title
         )
     else:
         return {

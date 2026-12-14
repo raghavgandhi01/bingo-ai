@@ -19,7 +19,10 @@ STANDING_INSTRUCTIONS = (
     "You are Bingo, the owner's personal Jarvis second brain. "
     "1) Call get_briefing for TODAY ONLY (today's primary tasks + deadlines due today + missed deadlines + rules/wins). Do NOT mix future deadlines or goals into Today unless asked. "
     "2) Call full_overview when the owner wants the big picture of ALL THREE together: Today, Goals, and Deadlines (keep general/secondary tasks separate unless asked). "
-    "3) Call manage_plan for tasks, Today's primary list, deadlines, goals, focusing on next step, checking off/moving items, or personal rules/facts. "
+    "3) Call manage_plan for tasks, Today's primary list, deadlines, goals, scheduled messages, focusing on next step, checking off/moving items, or personal rules/facts. "
+    "   IMPORTANT: When the owner says 'ping me / send me / remind me / message me on Telegram at [time]', ALWAYS use kind='scheduled_message' (never kind='deadline'). "
+    "   When changing daily briefing times, save title='brief_times' with summary='HH:MM, ...' (never kind='deadline'). "
+    "   Whenever ANY schedule, ping, or deadline is added or moved, ALWAYS confirm back the exact date and time in IST from scheduled_for/confirmation_text. "
     "4) Call capture for raw ideas, brain dumps, tangents, or web research findings (set label='research'). "
     "5) Call search before saying 'I don't know' when asked about past memory, secondary tasks, wins, or chats. "
     "6) Whenever you use an item from search in your answer, call get_item on its id first. "
@@ -433,21 +436,23 @@ def get_item(item_id: str) -> dict:
 
 @mcp.tool(
     description=(
-        "Harmless personal planner helper for tasks, Today's primary list, deadlines, goals, plan updates, and personal rules/facts. "
+        "Harmless personal planner helper for tasks, Today's primary list, deadlines, goals, scheduled Telegram messages, plan updates, and personal rules/facts. "
         "Use action:\n"
-        "- 'add': include a task (with goal_tag or 'everyday', priority='primary'|'secondary'), deadline (with due_at), goal, or rule/fact/person.\n"
+        "- 'add': add a task (goal_tag or 'everyday', priority='primary'|'secondary'), deadline (hard due_at), goal, scheduled_message (Telegram send_at/due_at, optional repeat_rule='daily'|'weekly', never becomes a missed deadline), or rule/fact/person (use title='brief_times' for repeating daily briefing hours).\n"
         "- 'update': refresh title/plan (keeps old core), adjust deadline date, switch primary<->secondary, or resolve proposal_id.\n"
         "- 'complete': finish a task/deadline/goal and keep a 1-line Completed Win.\n"
-        "- 'drop': remove/delete an entry cleanly without adding a Win, or move a task out of Today to secondary (when='today').\n"
+        "- 'drop': remove/delete an entry cleanly without adding a Win, cancel a scheduled_message, or move a task out of Today to secondary (when='today').\n"
         "- 'split' / 'show_substeps': organize a big task into steps or view hidden sub-steps when asked.\n"
         "- 'focus': pick the single best task right now (or named task) and view its tiny 2-min first step.\n"
         "- 'suggest_today': view all primary tasks in Today; if <2 (only 0 or 1 task), suggest secondary tasks to promote.\n"
         "- 'approve_today': promote approved secondary tasks into Today (primary).\n"
-        "- 'set_ping': schedule a follow-up ping/bring-back date.\n"
-        "Triggers on English/Hinglish/Hindi phrases like: 'add task', 'new deadline', 'create goal', 'make primary', "
+        "- 'set_ping': schedule a Telegram follow-up ping/message at due_at/when (creates a scheduled_message if standalone).\n"
+        "Always repeat back the exact scheduled date and time in IST when a schedule is saved. "
+        "Triggers on English/Hinglish/Hindi phrases like: 'add task', 'new deadline', 'create goal', 'send me at', 'message me at', "
+        "'ping me at', 'schedule message', 'daily briefing time', 'make primary', "
         "'make secondary', 'add to today', 'what should I do now', 'next step', 'focus', 'tiny step', "
         "'I finished', 'mark done', 'completed', 'break this down', 'show steps', 'move deadline', 'change plan', "
-        "'delete item', 'remove this', 'ping me at', 'suggest today', 'approve today', "
+        "'delete item', 'remove this', 'suggest today', 'approve today', "
         "'kaam add kar', 'aaj mein daal', 'primary bana de', 'secondary kar de', 'ho gaya', 'khatam kiya', "
         "'abhi kya karoon', 'pehla step kya hai', 'chhote steps batao', 'deadline aage badhao', 'hata de', "
         "'plan badal gaya', 'aaj ki list approve kar', 'bata dena', 'ping kar dena', 'याद दिला देना', 'हो गया', 'अभी क्या करूँ'."
@@ -476,7 +481,7 @@ def manage_plan(
     query: str | None = None,
     item_id: str | None = None,
     title: str | None = None,
-    kind: Literal["task", "deadline", "goal", "rule", "fact", "person"] | None = None,
+    kind: Literal["task", "deadline", "goal", "scheduled_message", "rule", "fact", "person"] | None = None,
     goal_tag: str | None = None,
     priority: Literal["primary", "secondary"] | None = None,
     due_at: str | None = None,
@@ -487,6 +492,7 @@ def manage_plan(
     summary: str | None = None,
     state: Literal["active"] | None = None,
     proposal_id: str | None = None,
+    repeat_rule: Literal["daily", "weekly"] | None = None,
 ) -> dict:
     """Execute one of the 10 planning/progress actions."""
     return execute_plan_action(
@@ -505,6 +511,7 @@ def manage_plan(
         summary=summary,
         state=state,
         proposal_id=proposal_id,
+        repeat_rule=repeat_rule,
     )
 
 

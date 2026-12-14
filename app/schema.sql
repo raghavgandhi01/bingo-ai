@@ -217,7 +217,27 @@ CREATE TABLE IF NOT EXISTS sent_notifications (
     dedup_key TEXT NOT NULL UNIQUE,
     channel TEXT NOT NULL DEFAULT 'telegram',
     message_preview TEXT NOT NULL DEFAULT '',
+    telegram_message_id BIGINT NULL,
+    item_id UUID NULL REFERENCES items(id) ON DELETE SET NULL,
     sent_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
 
 CREATE INDEX IF NOT EXISTS idx_sent_notifications_user ON sent_notifications (user_id, sent_at DESC);
+ALTER TABLE sent_notifications ADD COLUMN IF NOT EXISTS telegram_message_id BIGINT NULL;
+ALTER TABLE sent_notifications ADD COLUMN IF NOT EXISTS item_id UUID NULL REFERENCES items(id) ON DELETE SET NULL;
+CREATE INDEX IF NOT EXISTS idx_sent_notifications_tg_msg ON sent_notifications (user_id, telegram_message_id);
+
+ALTER TABLE inbox ADD COLUMN IF NOT EXISTS reply_to_message_id BIGINT NULL;
+
+CREATE TABLE IF NOT EXISTS scheduled_messages (
+    id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
+    user_id TEXT NOT NULL DEFAULT 'owner',
+    message TEXT NOT NULL,
+    send_at TIMESTAMPTZ NOT NULL,
+    repeat_rule TEXT NULL,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'sent', 'cancelled')),
+    item_id UUID NULL REFERENCES items(id) ON DELETE SET NULL,
+    created_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_messages_due ON scheduled_messages (user_id, status, send_at);

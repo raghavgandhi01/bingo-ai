@@ -1,11 +1,13 @@
 """Event-driven proactive scheduler for Bingo AI.
 
 Tier A (Exact-minute instant Telegram alerts):
+- Scheduled messages (`scheduled_messages` table — one-time or repeating; never becomes a missed deadline)
 - Custom item pings (`ping_at`)
 - Urgent deadlines ONLY: `1h` before `due_at` and `missed` right after `due_at`
+All item-specific messages include Done / Move / Snooze 1h / Delete inline buttons.
 
 Tier B (Clean scheduled digests):
-- Thrice daily briefings at 09:00, 14:00, and 20:30 IST (Today tasks + deadlines <= 48h + missed)
+- Repeating daily briefings via `settings.brief_times` (default 09:00, 14:00, 20:30 IST; Today + deadlines <= 48h + missed)
 - Every 6 hours (00:00, 06:00, 12:00, 18:00 IST): if Today < 2 primary tasks, list 3-5 secondary options
 - Every 3 days (10:00 IST): Full Overview (active Goals + all Deadlines) and 1 combined Dump/Research digest (past 10 days)
 """
@@ -15,7 +17,7 @@ from datetime import datetime, timedelta
 from app.config import get_settings
 from app.db import get_connection
 from app.lifecycle_service import _log_job
-from app.notifier import MessageSender, get_sender
+from app.notifier import MessageSender, get_sender, item_action_keyboard
 from app.planning_service import (
     IST,
     LOW_TODAY_MIN_TASKS,
@@ -24,7 +26,7 @@ from app.planning_service import (
     get_top_secondary_tasks,
 )
 
-DAILY_BRIEF_TIMES = ((9, 0), (14, 0), (20, 30))
+DEFAULT_DAILY_BRIEF_TIMES = ((9, 0), (14, 0), (20, 30))
 PERIODIC_DIGEST_HOUR = 10
 
 _SCHEDULER_LOOP: asyncio.AbstractEventLoop | None = None
@@ -39,6 +41,28 @@ def trigger_schedule_refresh() -> None:
         _SCHEDULER_LOOP.call_soon_threadsafe(_WAKE_EVENT.set)
     except RuntimeError:
         pass
+
+
+def _get_brief_times(cur, user_id: str) -> list[tuple[int, int]]:
+    """Read repeating daily briefing times from `settings` (fallback to 09:00, 14:00, 20:30 IST)."""
+    cur.execute(
+        "SELECT value FROM settings WHERE user_id = %s AND key = 'brief_times'",
+        (user_id,),
+    )
+    row = cur.fetchone()
+    if row and isinstance(row["value"], list):
+        parsed: list[tuple[int, int]] = []
+        for entry in row["value"]:
+            if isinstance(entry, (list, tuple)) and len(entry) == 2:
+                try:
+                    h, m = int(entry[0]), int(entry[1])
+                    if 0 <= h <= 23 and 0 <= m <= 59:
+                        parsed.append((h, m))
+                except (TypeError, ValueError):
+                    pass
+        if parsed:
+            return parsed
+    return list(DEFAULT_DAILY_BRIEF_TIMES)
 
 
 def _is_quiet_hours(cur, user_id: str, now_ist: datetime) -> bool:
@@ -66,15 +90,34 @@ def _already_sent(cur, dedup_key: str) -> bool:
     return cur.fetchone() is not None
 
 
-def _record_sent(cur, user_id: str, dedup_key: str, channel: str, text: str) -> None:
+def _record_sent(
+    cur,
+    user_id: str,
+    dedup_key: str,
+    channel: str,
+    text: str,
+    tg_msg_id: int | None = None,
+    item_id=None,
+) -> None:
     cur.execute(
         """
-        INSERT INTO sent_notifications (user_id, dedup_key, channel, message_preview)
-        VALUES (%s, %s, %s, %s)
+        INSERT INTO sent_notifications (user_id, dedup_key, channel, message_preview, telegram_message_id, item_id)
+        VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT (dedup_key) DO NOTHING
         """,
-        (user_id, dedup_key, channel, text[:300]),
+        (user_id, dedup_key, channel, text[:300], tg_msg_id, item_id),
     )
+
+
+def _send_with_optional_kb(
+    sender: MessageSender, recipient: str, text: str, reply_markup: dict | None = None
+) -> int | bool:
+    if reply_markup:
+        try:
+            return sender.send(recipient, text, reply_markup=reply_markup)
+        except TypeError:
+            pass
+    return sender.send(recipient, text)
 
 
 def _send_once(
@@ -84,11 +127,19 @@ def _send_once(
     recipient: str,
     dedup_key: str,
     text: str,
+    item_id=None,
 ) -> bool:
     if _already_sent(cur, dedup_key):
         return False
-    if sender.send(recipient, text):
-        _record_sent(cur, user_id, dedup_key, sender.channel_name, text)
+    kb = item_action_keyboard(str(item_id)) if item_id else None
+    send_res = _send_with_optional_kb(sender, recipient, text, reply_markup=kb)
+    if send_res:
+        tg_msg_id = (
+            send_res
+            if isinstance(send_res, int) and not isinstance(send_res, bool)
+            else None
+        )
+        _record_sent(cur, user_id, dedup_key, sender.channel_name, text, tg_msg_id, item_id)
         return True
     return False
 
@@ -212,7 +263,7 @@ def run_scheduler_tick(
     now_ist: datetime | None = None,
     sender: MessageSender | None = None,
 ) -> dict:
-    """Execute due Tier A instant pings and Tier B digests cleanly."""
+    """Execute due Tier A instant alerts, scheduled_messages, and Tier B digests cleanly."""
     s = get_settings()
     user_id = s.owner_user_id
     recipient = s.telegram_owner_chat_id.strip()
@@ -231,7 +282,39 @@ def run_scheduler_tick(
                 return {"status": "skipped", "reason": "quiet_hours", "sent": 0}
 
             # --- Tier A: Instant Standalone Alerts ---
-            # 1. Deadlines: ONLY 1h before & newly missed
+            # 0. Dedicated `scheduled_messages` (one-time -> status='sent', never becomes missed deadline)
+            cur.execute(
+                """
+                SELECT id, message, send_at, repeat_rule, item_id
+                FROM scheduled_messages
+                WHERE user_id = %s AND status = 'pending' AND send_at <= %s
+                ORDER BY send_at ASC
+                """,
+                (user_id, now),
+            )
+            for sm in cur.fetchall():
+                dedup = f"sched:{sm['id']}:{sm['send_at'].isoformat()}"
+                if _send_once(
+                    cur, active_sender, user_id, recipient, dedup, sm["message"], item_id=sm["item_id"]
+                ):
+                    sent_count += 1
+                    if sm["repeat_rule"] == "daily":
+                        cur.execute(
+                            "UPDATE scheduled_messages SET send_at = send_at + INTERVAL '1 day' WHERE id = %s",
+                            (sm["id"],),
+                        )
+                    elif sm["repeat_rule"] == "weekly":
+                        cur.execute(
+                            "UPDATE scheduled_messages SET send_at = send_at + INTERVAL '7 days' WHERE id = %s",
+                            (sm["id"],),
+                        )
+                    else:
+                        cur.execute(
+                            "UPDATE scheduled_messages SET status = 'sent' WHERE id = %s",
+                            (sm["id"],),
+                        )
+
+            # 1. Deadlines: ONLY 1h before & newly missed (attach Done/Move/Snooze/Delete buttons)
             cur.execute(
                 """
                 SELECT i.id, i.title, d.due_at, d.status
@@ -246,10 +329,11 @@ def run_scheduler_tick(
                 if due_ist < now:
                     cur.execute("UPDATE deadlines SET status = 'missed' WHERE item_id = %s", (d["id"],))
                     msg = (
-                        f"Missed deadline: {d['title']} (was due {due_ist.strftime('%b %d, %I:%M %p IST')}).\n"
-                        "Tell me here or in Gemini to move, finish, or delete it."
+                        f"Missed deadline: {d['title']} (was due {due_ist.strftime('%b %d, %I:%M %p IST')})."
                     )
-                    if _send_once(cur, active_sender, user_id, recipient, f"missed:{d['id']}", msg):
+                    if _send_once(
+                        cur, active_sender, user_id, recipient, f"missed:{d['id']}", msg, item_id=d["id"]
+                    ):
                         sent_count += 1
                 else:
                     stage = _deadline_stage(due_ist, now)
@@ -259,11 +343,11 @@ def run_scheduler_tick(
                             f"Due: {due_ist.strftime('%b %d, %I:%M %p IST')}"
                         )
                         if _send_once(
-                            cur, active_sender, user_id, recipient, f"deadline:{d['id']}:1h", msg
+                            cur, active_sender, user_id, recipient, f"deadline:{d['id']}:1h", msg, item_id=d["id"]
                         ):
                             sent_count += 1
 
-            # 2. Custom pings (`ping_at`) at target time
+            # 2. Custom item pings (`ping_at`) at target time (with Done/Move/Snooze/Delete buttons)
             cur.execute(
                 """
                 SELECT i.id, i.title, t.ping_at, 'task' AS src
@@ -278,7 +362,9 @@ def run_scheduler_tick(
             )
             for p in cur.fetchall():
                 ping_key = f"ping:{p['id']}:{p['ping_at'].isoformat()}"
-                if _send_once(cur, active_sender, user_id, recipient, ping_key, f"Ping: {p['title']}"):
+                if _send_once(
+                    cur, active_sender, user_id, recipient, ping_key, f"Ping: {p['title']}", item_id=p["id"]
+                ):
                     sent_count += 1
                     tbl = "tasks" if p["src"] == "task" else "deadlines"
                     cur.execute(f"UPDATE {tbl} SET ping_at = NULL WHERE item_id = %s", (p["id"],))
@@ -286,9 +372,10 @@ def run_scheduler_tick(
             # --- Tier B: Scheduled Digests ---
             today_str = now.strftime("%Y-%m-%d")
             snap = get_today_snapshot(user_id, now_ist=now)
+            brief_times = _get_brief_times(cur, user_id)
 
-            # 3. Thrice-daily briefings (09:00, 14:00, 20:30 IST): Today + deadlines <48h
-            for bh, bm in DAILY_BRIEF_TIMES:
+            # 3. Repeating Daily Briefings (settings.brief_times): Today + deadlines <48h
+            for bh, bm in brief_times:
                 start_win = now.replace(hour=bh, minute=bm, second=0, microsecond=0)
                 end_win = start_win + timedelta(minutes=30)
                 if start_win <= now < end_win:
@@ -367,14 +454,24 @@ def compute_next_wake_at(now_ist: datetime | None = None) -> datetime:
 
     with get_connection() as conn:
         with conn.cursor() as cur:
-            # 1. Fixed 3x/day briefings (09:00, 14:00, 20:30 IST)
+            # 0. Dedicated scheduled_messages
+            cur.execute(
+                "SELECT MIN(send_at) AS next_sm FROM scheduled_messages WHERE user_id = %s AND status = 'pending'",
+                (user_id,),
+            )
+            sm_row = cur.fetchone()
+            if sm_row and sm_row["next_sm"]:
+                candidates.append(max(now, sm_row["next_sm"].astimezone(IST)))
+
+            # 1. Fixed/repeating daily briefings (settings.brief_times)
             today_str = now.strftime("%Y-%m-%d")
-            for bh, bm in DAILY_BRIEF_TIMES:
+            brief_times = _get_brief_times(cur, user_id)
+            for bh, bm in brief_times:
                 start_win = today_start.replace(hour=bh, minute=bm)
                 end_win = start_win + timedelta(minutes=30)
                 if now < end_win and not _already_sent(cur, f"brief:{today_str}:{bh:02d}{bm:02d}"):
                     candidates.append(max(now, start_win))
-            candidates.append(tomorrow_start.replace(hour=DAILY_BRIEF_TIMES[0][0], minute=DAILY_BRIEF_TIMES[0][1]))
+            candidates.append(tomorrow_start.replace(hour=brief_times[0][0], minute=brief_times[0][1]))
 
             # 2. 6-hour low-Today check (only if primary tasks < 2)
             cur.execute(
