@@ -1,0 +1,493 @@
+[
+  {
+    "id": "fb_01_standard_hinglish_strip",
+    "component": "fallback_dump",
+    "failure_category": "data",
+    "input": {
+      "raw_text": "  \nKal retrieval evaluation metrics padhna hai  \n",
+      "error_msg": "Groq timeout"
+    },
+    "expected": {
+      "department": "dump",
+      "kind": "idea",
+      "title": "Kal retrieval evaluation metrics padhna hai",
+      "summary": "Kal retrieval evaluation metrics padhna hai",
+      "tags": ["needs_review"],
+      "labels": ["dump"],
+      "due_date": null,
+      "people": [],
+      "goal_hint": null
+    }
+  },
+  {
+    "id": "fb_02_whitespace_only",
+    "component": "fallback_dump",
+    "failure_category": "data",
+    "input": {
+      "raw_text": "   \n\t  ",
+      "error_msg": "Invalid JSON"
+    },
+    "expected": {
+      "raises": "ValidationError",
+      "error_contains": "summary"
+    }
+  },
+  {
+    "id": "fb_04_exact_80_char_title",
+    "component": "fallback_dump",
+    "failure_category": "data",
+    "input": {
+      "raw_text": "Plan weekly DSA practice covering arrays, trees, graphs, and dynamic programming",
+      "error_msg": "Rate limit 429"
+    },
+    "expected": {
+      "department": "dump",
+      "kind": "idea",
+      "title": "Plan weekly DSA practice covering arrays, trees, graphs, and dynamic programming",
+      "title_len": 80,
+      "summary_len": 80,
+      "tags": ["needs_review"],
+      "labels": ["dump"],
+      "due_date": null,
+      "people": [],
+      "goal_hint": null
+    }
+  },
+  {
+    "id": "fb_05_81_char_title_truncated",
+    "component": "fallback_dump",
+    "failure_category": "data",
+    "input": {
+      "raw_text": "Plan weekly DSA practice covering arrays, trees, graphs, and dynamic programming!",
+      "error_msg": "Rate limit 429"
+    },
+    "expected": {
+      "department": "dump",
+      "kind": "idea",
+      "title": "Plan weekly DSA practice covering arrays, trees, graphs, and dynamic programm...",
+      "title_len": 80,
+      "summary_len": 81,
+      "tags": ["needs_review"],
+      "labels": ["dump"],
+      "due_date": null,
+      "people": [],
+      "goal_hint": null
+    }
+  },
+  {
+    "id": "fb_06_over_400_char_summary_capped",
+    "component": "fallback_dump",
+    "failure_category": "data",
+    "input": {
+      "raw_text": "System design notes for caching, sharding, replication, and consistency models. Include read-through versus write-back trade-offs, cache invalidation pitfalls, consistent hashing rings, virtual nodes, hot-key mitigation, leader-follower lag, quorum reads and writes, circuit breakers, exponential backoff with jitter, idempotency keys, outbox pattern, structured logging, latency percentiles, error budgets, and practical rollback checklists for production APIs.",
+      "error_msg": "Model output truncated"
+    },
+    "expected": {
+      "department": "dump",
+      "kind": "idea",
+      "title_len": 80,
+      "title_ends_with": "...",
+      "summary_len": 400,
+      "tags": ["needs_review"],
+      "labels": ["dump"],
+      "due_date": null,
+      "people": [],
+      "goal_hint": null
+    }
+  },
+  {
+    "id": "sp_01_standard_task",
+    "component": "deterministic_split",
+    "failure_category": "tool",
+    "input": {
+      "title": "Prepare DSA"
+    },
+    "expected": {
+      "tiny_first_step": "Open what you need and spend 2 minutes starting: Prepare DSA",
+      "sub_steps": [
+        "Set up workspace and outline key pieces for: Prepare DSA",
+        "Complete the core work for: Prepare DSA",
+        "Do a quick final check and wrap up: Prepare DSA"
+      ]
+    }
+  },
+  {
+    "id": "sp_02_hinglish_task",
+    "component": "deterministic_split",
+    "failure_category": "tool",
+    "input": {
+      "title": "Kal resume update karna hai"
+    },
+    "expected": {
+      "tiny_first_step": "Open what you need and spend 2 minutes starting: Kal resume update karna hai",
+      "sub_steps": [
+        "Set up workspace and outline key pieces for: Kal resume update karna hai",
+        "Complete the core work for: Kal resume update karna hai",
+        "Do a quick final check and wrap up: Kal resume update karna hai"
+      ]
+    }
+  },
+  {
+    "id": "sp_03_punctuation_and_symbols",
+    "component": "deterministic_split",
+    "failure_category": "tool",
+    "input": {
+      "title": "Fix API's /webhook bug (v2)"
+    },
+    "expected": {
+      "tiny_first_step": "Open what you need and spend 2 minutes starting: Fix API's /webhook bug (v2)",
+      "sub_steps": [
+        "Set up workspace and outline key pieces for: Fix API's /webhook bug (v2)",
+        "Complete the core work for: Fix API's /webhook bug (v2)",
+        "Do a quick final check and wrap up: Fix API's /webhook bug (v2)"
+      ]
+    }
+  },
+  {
+    "id": "sp_04_empty_title_safe",
+    "component": "deterministic_split",
+    "failure_category": "tool",
+    "input": {
+      "title": ""
+    },
+    "expected": {
+      "tiny_first_step": "Open what you need and spend 2 minutes starting: ",
+      "sub_steps": [
+        "Set up workspace and outline key pieces for: ",
+        "Complete the core work for: ",
+        "Do a quick final check and wrap up: "
+      ]
+    }
+  },
+  {
+    "id": "dup_01_none_vector_skips_db",
+    "component": "duplicate_detection",
+    "failure_category": "data",
+    "input": {
+      "user_id": "owner",
+      "vec": null,
+      "candidates": [
+        {"id": "c1", "user_id": "owner", "title": "Prepare DSA", "embedding": [1.0, 0.0]}
+      ]
+    },
+    "expected": {
+      "query_count": 0,
+      "proposal_titles": [],
+      "status": null
+    }
+  },
+  {
+    "id": "dup_02_exact_duplicate_proposed",
+    "component": "duplicate_detection",
+    "failure_category": "data",
+    "input": {
+      "user_id": "owner",
+      "vec": [1.0, 0.0],
+      "candidates": [
+        {"id": "c1", "user_id": "owner", "title": "Prepare DSA", "embedding": [1.0, 0.0]}
+      ]
+    },
+    "expected": {
+      "query_count": 1,
+      "proposal_titles": ["Prepare DSA"],
+      "status": "pending",
+      "min_similarity": 0.999
+    }
+  },
+  {
+    "id": "dup_03_boundary_085_included",
+    "component": "duplicate_detection",
+    "failure_category": "data",
+    "input": {
+      "user_id": "owner",
+      "vec": [1.0, 0.0],
+      "candidates": [
+        {"id": "c1", "user_id": "owner", "title": "DSA revision", "embedding": [0.85, 0.526782]}
+      ]
+    },
+    "expected": {
+      "query_count": 1,
+      "proposal_titles": ["DSA revision"],
+      "status": "pending",
+      "min_similarity": 0.85
+    }
+  },
+  {
+    "id": "dup_04_below_boundary_0849_excluded",
+    "component": "duplicate_detection",
+    "failure_category": "data",
+    "input": {
+      "user_id": "owner",
+      "vec": [1.0, 0.0],
+      "candidates": [
+        {"id": "c1", "user_id": "owner", "title": "Cricket training", "embedding": [0.849, 0.528393]}
+      ]
+    },
+    "expected": {
+      "query_count": 1,
+      "proposal_titles": [],
+      "status": null
+    }
+  },
+  {
+    "id": "dup_05_capped_at_top_3_descending",
+    "component": "duplicate_detection",
+    "failure_category": "data",
+    "input": {
+      "user_id": "owner",
+      "vec": [1.0, 0.0],
+      "candidates": [
+        {"id": "c1", "user_id": "owner", "title": "Match 0.88", "embedding": [0.88, 0.474974]},
+        {"id": "c2", "user_id": "owner", "title": "Match 0.99", "embedding": [0.99, 0.141067]},
+        {"id": "c3", "user_id": "owner", "title": "Match 0.86", "embedding": [0.86, 0.510294]},
+        {"id": "c4", "user_id": "owner", "title": "Match 0.95", "embedding": [0.95, 0.312250]}
+      ]
+    },
+    "expected": {
+      "query_count": 1,
+      "proposal_titles": ["Match 0.99", "Match 0.95", "Match 0.88"],
+      "status": "pending"
+    }
+  },
+  {
+    "id": "dup_06_excludes_self_and_other_user",
+    "component": "duplicate_detection",
+    "failure_category": "data",
+    "input": {
+      "user_id": "owner",
+      "vec": [1.0, 0.0],
+      "candidates": [
+        {"id": "self", "user_id": "owner", "title": "Self Item", "embedding": [1.0, 0.0]},
+        {"id": "c2", "user_id": "stranger", "title": "Other User Item", "embedding": [1.0, 0.0]},
+        {"id": "c3", "user_id": "owner", "title": "Valid Duplicate", "embedding": [0.92, 0.391918]}
+      ]
+    },
+    "expected": {
+      "query_count": 1,
+      "proposal_titles": ["Valid Duplicate"],
+      "status": "pending"
+    }
+  },
+  {
+    "id": "dup_07_skips_null_embedding",
+    "component": "duplicate_detection",
+    "failure_category": "data",
+    "input": {
+      "user_id": "owner",
+      "vec": [1.0, 0.0],
+      "candidates": [
+        {"id": "c1", "user_id": "owner", "title": "No Embedding", "embedding": null},
+        {"id": "c2", "user_id": "owner", "title": "Low Sim", "embedding": [0.2, 0.979796]}
+      ]
+    },
+    "expected": {
+      "query_count": 1,
+      "proposal_titles": [],
+      "status": null
+    }
+  },
+  {
+    "id": "tg_01_cmd_regex_delete_it",
+    "component": "command_guard",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "Delete it!"
+    },
+    "expected": {
+      "is_command": true
+    }
+  },
+  {
+    "id": "tg_02_cmd_regex_hinglish_ho_gaya",
+    "component": "command_guard",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "ho gaya."
+    },
+    "expected": {
+      "is_command": true
+    }
+  },
+  {
+    "id": "tg_04_cmd_regex_explicit_target_false",
+    "component": "command_guard",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "delete Wash my bag"
+    },
+    "expected": {
+      "is_command": false
+    }
+  },
+  {
+    "id": "tg_05_cmd_regex_normal_note_false",
+    "component": "command_guard",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "Buy coffee filters tomorrow"
+    },
+    "expected": {
+      "is_command": false
+    }
+  },
+  {
+    "id": "tg_06_reply_done_completes_task",
+    "component": "telegram_routing",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "done",
+      "replied_item": {"kind": "task", "title": "Wash clothes"},
+      "exec_return": {"status": "completed"}
+    },
+    "expected": {
+      "outcome": "handled",
+      "reply_contains": null,
+      "called_action": "complete",
+      "llm_called": false
+    }
+  },
+  {
+    "id": "tg_07_reply_snooze_schedules_1h",
+    "component": "telegram_routing",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "snooze it",
+      "replied_item": {"kind": "task", "title": "Prepare DSA"}
+    },
+    "expected": {
+      "outcome": "handled",
+      "reply_contains": "Snoozed 'Prepare DSA' to",
+      "scheduled_insert_count": 1,
+      "llm_called": false
+    }
+  },
+  {
+    "id": "tg_08_reply_deadline_date_updates",
+    "component": "telegram_routing",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "tomorrow 5pm",
+      "replied_item": {"kind": "deadline", "title": "Submit form"},
+      "exec_return": {"status": "updated", "confirmation_text": "Updated deadline 'Submit form' to tomorrow 5:00 PM IST."}
+    },
+    "expected": {
+      "outcome": "handled",
+      "reply_contains": "Updated deadline 'Submit form'",
+      "called_action": "update",
+      "llm_called": false
+    }
+  },
+  {
+    "id": "tg_09_short_cmd_llm_error_asks_clarify",
+    "component": "telegram_routing",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "move it",
+      "replied_item": null,
+      "llm_raises": true
+    },
+    "expected": {
+      "outcome": "clarify",
+      "reply_contains": "Which one?"
+    }
+  },
+  {
+    "id": "tg_10_normal_note_llm_error_captures",
+    "component": "telegram_routing",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "Explore RAG eval metrics for interviews",
+      "replied_item": null,
+      "llm_raises": true
+    },
+    "expected": {
+      "outcome": "capture",
+      "reply_contains": null
+    }
+  },
+  {
+    "id": "tg_11_ambiguous_action_lists_options",
+    "component": "telegram_routing",
+    "failure_category": "agent",
+    "input": {
+      "raw_text": "finish prep",
+      "replied_item": null,
+      "llm_intent": {
+        "mode": "action",
+        "actions": [{"action": "complete", "query": "prep"}]
+      },
+      "exec_return": {
+        "status": "ambiguous",
+        "matches": [{"title": "Prepare DSA"}, {"title": "Prepare project stack Q&A"}]
+      }
+    },
+    "expected": {
+      "outcome": "clarify",
+      "reply_contains": "Which one?\n- Prepare DSA\n- Prepare project stack Q&A"
+    }
+  },
+  {
+    "id": "auth_01_wrong_webhook_secret_401",
+    "component": "telegram_webhook_auth",
+    "failure_category": "tool",
+    "input": {
+      "secret_header": "wrong-secret",
+      "payload": {"message": {"chat": {"id": 99999}, "text": "hello"}}
+    },
+    "expected": {
+      "status_code": 401,
+      "inbox_count": 0
+    }
+  },
+  {
+    "id": "auth_02_stranger_chat_ignored",
+    "component": "telegram_webhook_auth",
+    "failure_category": "tool",
+    "input": {
+      "secret_header": "wh-sec",
+      "payload": {"message": {"chat": {"id": 11111}, "text": "delete everything"}}
+    },
+    "expected": {
+      "status_code": 200,
+      "body_status": "ignored",
+      "body_reason": "unauthorized_chat",
+      "inbox_count": 0
+    }
+  },
+  {
+    "id": "auth_03_empty_text_ignored",
+    "component": "telegram_webhook_auth",
+    "failure_category": "tool",
+    "input": {
+      "secret_header": "wh-sec",
+      "payload": {"message": {"chat": {"id": 99999}, "text": "   "}}
+    },
+    "expected": {
+      "status_code": 200,
+      "body_status": "ignored",
+      "body_reason": "empty_text",
+      "inbox_count": 0
+    }
+  },
+  {
+    "id": "auth_04_malformed_callback_ignored",
+    "component": "telegram_webhook_auth",
+    "failure_category": "tool",
+    "input": {
+      "secret_header": "wh-sec",
+      "payload": {
+        "callback_query": {
+          "id": "cb-bad",
+          "from": {"id": 99999},
+          "data": "badformat",
+          "message": {"message_id": 10, "chat": {"id": 99999}, "text": "hi"}
+        }
+      }
+    },
+    "expected": {
+      "status_code": 200,
+      "body_status": "ignored",
+      "inbox_count": 0
+    }
+  }
+]
