@@ -15,8 +15,6 @@ jobs:
       DATABASE_URL: ""
       OWNER_API_TOKEN: "ci-dummy-token"
       OWNER_USER_ID: "owner"
-      OAUTH_CLIENT_ID: "ci-dummy-client"
-      OAUTH_CLIENT_SECRET: "ci-dummy-secret"
       GROQ_API_KEY: ""
       GEMINI_EMBEDDING_API_KEY: ""
       GOOGLE_DRIVE_CLIENT_ID: ""
